@@ -1,12 +1,12 @@
 # JARVIS
 
-Assistente pessoal que roda inteiramente no seu computador, em português do Brasil. Não usa APIs externas nem serviços pagos.
+A personal AI assistant that runs entirely on your own computer. It needs no external APIs or paid services.
 
-Por enquanto ele conversa no terminal e lembra do que foi dito durante a conversa. Ao fechar, a conversa é esquecida.
+JARVIS speaks Brazilian Portuguese. For now it chats in the terminal and remembers what was said during the conversation. Closing it forgets the conversation.
 
-## Instalação
+## Installation
 
-Você precisa do [Python 3.13](https://www.python.org/downloads/) e do [Ollama](https://ollama.com/download). Depois, no PowerShell, dentro da pasta do projeto:
+You need [Python 3.13](https://www.python.org/downloads/) and [Ollama](https://ollama.com/download). Then, in PowerShell, from the project folder:
 
 ```powershell
 ollama pull qwen3:8b
@@ -14,36 +14,40 @@ py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-## Uso
+## Usage
 
 ```powershell
 .venv\Scripts\python.exe -m core.main
 ```
 
-| Comando | O que faz |
+| Command | What it does |
 |---|---|
-| `/ajuda` | Mostra os comandos |
-| `/limpar` | Esquece a conversa atual |
-| `/sair` | Encerra o JARVIS |
-| `Ctrl+C` | Interrompe uma resposta |
+| `/ajuda` | Shows the commands |
+| `/limpar` | Forgets the current conversation |
+| `/sair` | Quits JARVIS |
+| `Ctrl+C` | Stops a reply |
 
-## Configuração
+## Configuration
 
-Para trocar o modelo ou outras opções, copie `.env.example` para `.env` e edite. A personalidade do JARVIS fica em `core/config.py`.
+To change the model or other options, copy `.env.example` to `.env` and edit it. JARVIS's personality is in `core/config.py`.
 
-## Estrutura
+## Project structure
 
-| Pasta | Conteúdo |
+| Folder | Contents |
 |---|---|
-| `core/` | Programa principal, assistente e configuração |
-| `ai/` | Comunicação com o Ollama |
-| `data/` | Dados locais, fora do Git |
-| `memory/`, `voice/`, `actions/`, `security/`, `interface/` | Reservadas para as próximas fases |
+| `core/` | Entry point, assistant and configuration |
+| `ai/` | Communication with Ollama |
+| `data/` | Local data, kept out of Git |
+| `memory/`, `voice/`, `actions/`, `security/`, `interface/` | Reserved for upcoming phases |
 
-## Próximos passos
+## Roadmap
 
-- Memória persistente (SQLite)
-- Voz: Faster-Whisper, OpenWakeWord e Piper
-- Automação do Windows
-- Interface gráfica (PySide6)
-- Android e casa inteligente
+- Persistent memory (SQLite)
+- Voice: Faster-Whisper, OpenWakeWord and Piper
+- Windows automation
+- Desktop interface (PySide6)
+- Android and smart home integration
+
+## License
+
+MIT. See [LICENSE](LICENSE).
