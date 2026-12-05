@@ -58,8 +58,9 @@ class Assistant:
         budget -= _estimate_tokens(system) + _estimate_tokens(question)
 
         # Descarta as trocas mais antigas até a conversa caber no contexto.
-        while self._turns and sum(map(_estimate_tokens, self.history)) > budget:
-            del self._turns[0]
+        used = sum(map(_estimate_tokens, self.history))
+        while self._turns and used > budget:
+            used -= sum(map(_estimate_tokens, self._turns.pop(0)))
         return [system, *self.history, question]
 
 

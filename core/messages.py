@@ -17,6 +17,10 @@ class Message:
     content: str
     created_at: datetime = field(default_factory=lambda: datetime.now().astimezone())
 
+    def __post_init__(self):
+        # Aceita o papel como texto (por exemplo, ao ler mensagens guardadas) e rejeita papéis inválidos.
+        object.__setattr__(self, "role", Role(self.role))
+
     def to_ollama(self) -> dict[str, str]:
         return {"role": self.role.value, "content": self.content}
 

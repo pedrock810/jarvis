@@ -21,6 +21,18 @@ def test_created_at_is_local_and_timezone_aware():
     assert before <= message.created_at <= after
 
 
+def test_role_given_as_text_is_converted():
+    message = Message("assistant", "texto")
+
+    assert message.role is Role.ASSISTANT
+    assert message.to_ollama()["role"] == "assistant"
+
+
+def test_unknown_role_is_rejected():
+    with pytest.raises(ValueError):
+        Message("robot", "texto")
+
+
 def test_message_is_immutable():
     message = Message(Role.USER, "texto")
 
