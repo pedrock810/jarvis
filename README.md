@@ -40,6 +40,8 @@ Install the test dependencies and run the tests. They don't need Ollama.
 .venv\Scripts\python.exe -m pytest
 ```
 
+The same tests run on GitHub for every pull request. A pull request can only be merged when they pass.
+
 ## Project structure
 
 | Folder | Contents |
