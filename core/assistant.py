@@ -82,7 +82,8 @@ class Assistant:
             Role.SYSTEM,
             f"{self._config.system_prompt}\n\n"
             "Data e hora atuais, pelo relógio do computador (use-as quando perguntarem): "
-            f"{WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}, {now:%H:%M}.",
+            f"{WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}, {now:%H:%M}.\n"
+            f"Cumprimento certo para esta hora: {greeting_for(now.hour)}.",
         )
         budget = self._config.context_tokens - self._config.reply_tokens
         budget -= _estimate_tokens(system) + _estimate_tokens(question)
@@ -94,6 +95,14 @@ class Assistant:
         while self._turns and used > budget:
             used -= sum(map(_estimate_tokens, self._turns.pop(0)))
         return [system, *self.history, question]
+
+
+def greeting_for(hour: int) -> str:
+    if 5 <= hour < 12:
+        return "bom dia"
+    if 12 <= hour < 18:
+        return "boa tarde"
+    return "boa noite"
 
 
 def _estimate_tokens(message: Message) -> int:

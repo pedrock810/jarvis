@@ -4,7 +4,7 @@ from datetime import date
 import pytest
 
 from ai.ollama_client import OllamaError
-from core.assistant import Assistant, _estimate_tokens
+from core.assistant import Assistant, _estimate_tokens, greeting_for
 from core.config import Config
 from core.messages import Message, Role
 
@@ -54,7 +54,8 @@ def test_model_receives_system_prompt_with_date_history_and_question():
     assert system.role is Role.SYSTEM
     assert Config().system_prompt in system.content
     assert f"{date.today():%d/%m/%Y}" in system.content
-    assert re.search(r"\d{2}/\d{2}/\d{4}, \d{2}:\d{2}\.$", system.content)
+    assert re.search(r"\d{2}/\d{2}/\d{4}, \d{2}:\d{2}\.", system.content)
+    assert re.search(r"Cumprimento certo para esta hora: (bom dia|boa tarde|boa noite)\.$", system.content)
     assert client.tools == []  # sem ferramentas registradas, nenhuma é oferecida
     assert [m.content for m in history] == ["Primeira", "Pois não, Senhor."]
     assert (question.role, question.content) == (Role.USER, "Segunda")
@@ -110,3 +111,12 @@ def test_question_larger_than_context_is_sent_alone():
     "".join(assistant.ask("x" * 50_000))
 
     assert [m.role for m in client.received] == [Role.SYSTEM, Role.USER]
+
+
+@pytest.mark.parametrize(
+    ("hour", "greeting"),
+    [(0, "boa noite"), (4, "boa noite"), (5, "bom dia"), (11, "bom dia"),
+     (12, "boa tarde"), (17, "boa tarde"), (18, "boa noite"), (23, "boa noite")],
+)
+def test_greeting_matches_the_hour(hour, greeting):
+    assert greeting_for(hour) == greeting
