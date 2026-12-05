@@ -62,6 +62,11 @@ class Config:
     timeout_seconds: float = 120.0
     log_level: str = "INFO"
     log_file: Path = BASE_DIR / "data" / "logs" / "jarvis.log"
+    voice_enabled: bool = True
+    tts_voice: str = "pm_alex"
+    tts_speed: float = 1.0
+    audio_output: str | None = None
+    models_dir: Path = BASE_DIR / "data" / "models"
     system_prompt: str = SYSTEM_PROMPT
 
     @property
@@ -80,6 +85,10 @@ def load_config() -> Config:
         think=_read("JARVIS_THINK", _parse_bool, Config.think),
         timeout_seconds=_read("JARVIS_TIMEOUT", _parse_positive_float, Config.timeout_seconds),
         log_level=_read("JARVIS_LOG_LEVEL", _parse_log_level, Config.log_level),
+        voice_enabled=_read("JARVIS_VOICE", _parse_bool, Config.voice_enabled),
+        tts_voice=_read("JARVIS_TTS_VOICE", str, Config.tts_voice),
+        tts_speed=_read("JARVIS_TTS_SPEED", _parse_speed, Config.tts_speed),
+        audio_output=_read("JARVIS_AUDIO_OUTPUT", str, Config.audio_output),
     )
 
 
@@ -111,3 +120,10 @@ def _parse_log_level(value: str) -> str:
     if value.upper() not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
         raise ValueError(value)
     return value.upper()
+
+
+def _parse_speed(value: str) -> float:
+    speed = float(value)
+    if not 0.5 <= speed <= 2.0:
+        raise ValueError(value)
+    return speed
