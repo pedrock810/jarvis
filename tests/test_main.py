@@ -34,3 +34,40 @@ def test_ctrl_c_interrupts_only_the_reply(capsys):
     reply(FailingAssistant(KeyboardInterrupt()), "Olá", LOG_FILE)
 
     assert "(resposta interrompida)" in capsys.readouterr().out
+
+
+class RecordingSpeaker:
+    def __init__(self):
+        self.events = []
+
+    def feed(self, text):
+        self.events.append(("feed", text))
+
+    def flush(self):
+        self.events.append(("flush",))
+
+    def stop(self):
+        self.events.append(("stop",))
+
+
+class ScriptedAssistant:
+    def ask(self, text):
+        yield "Boa tarde, "
+        yield "Senhor."
+
+
+def test_reply_is_spoken_while_it_is_written(capsys):
+    speaker = RecordingSpeaker()
+
+    reply(ScriptedAssistant(), "Olá", LOG_FILE, speaker)
+
+    assert speaker.events == [("stop",), ("feed", "Boa tarde, "), ("feed", "Senhor."), ("flush",)]
+    assert "Boa tarde, Senhor." in capsys.readouterr().out
+
+
+def test_interrupted_reply_also_stops_speaking():
+    speaker = RecordingSpeaker()
+
+    reply(FailingAssistant(KeyboardInterrupt()), "Olá", LOG_FILE, speaker)
+
+    assert speaker.events == [("stop",), ("feed", "Um mo"), ("stop",)]
