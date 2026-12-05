@@ -1,0 +1,11 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Configuração pessoal
+.env
+
+# Dados do usuário
+data/*
+!data/.gitkeep
