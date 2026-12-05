@@ -1,3 +1,4 @@
+import re
 from datetime import date
 
 import pytest
@@ -15,9 +16,11 @@ class FakeClient:
         self.reply = reply
         self.fail_after_first_part = fail_after_first_part
         self.received: list[Message] = []
+        self.tools = None
 
-    def chat(self, messages):
+    def chat(self, messages, tools=()):
         self.received = list(messages)
+        self.tools = list(tools)
         yield self.reply[:5]
         if self.fail_after_first_part:
             raise OllamaError("conexão perdida")
@@ -51,6 +54,8 @@ def test_model_receives_system_prompt_with_date_history_and_question():
     assert system.role is Role.SYSTEM
     assert Config().system_prompt in system.content
     assert f"{date.today():%d/%m/%Y}" in system.content
+    assert re.search(r"\d{2}/\d{2}/\d{4}, \d{2}:\d{2}\.$", system.content)
+    assert client.tools == []  # sem ferramentas registradas, nenhuma é oferecida
     assert [m.content for m in history] == ["Primeira", "Pois não, Senhor."]
     assert (question.role, question.content) == (Role.USER, "Segunda")
 
