@@ -2,7 +2,7 @@
 
 A personal AI assistant that runs entirely on your own computer. It needs no external APIs or paid services.
 
-JARVIS speaks Brazilian Portuguese. For now it chats in the terminal, reads its replies aloud with a local voice, and remembers what was said during the conversation. Closing it forgets the conversation. It knows the current date and time, and uses a built-in calculator for exact arithmetic.
+JARVIS speaks Brazilian Portuguese. For now it chats in the terminal, listens through the microphone, reads its replies aloud with a local voice, and remembers what was said during the conversation. Closing it forgets the conversation. It knows the current date and time, and uses a built-in calculator for exact arithmetic.
 
 ## Installation
 
@@ -26,6 +26,7 @@ The first time JARVIS starts, it downloads its voice model (about 350 MB) to `da
 |---|---|
 | `/ajuda` | Shows the commands |
 | `/limpar` | Forgets the current conversation |
+| `/falar` | Asks a question by voice, through the microphone |
 | `/voz` | Turns speech on or off |
 | `/sair` | Quits JARVIS |
 | `Ctrl+C` | Stops a reply, or stops JARVIS speaking |
@@ -39,6 +40,14 @@ To change the model or other options, copy `.env.example` to `.env` and edit it.
 JARVIS speaks with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (voice `pm_alex`), running on the CPU so the GPU stays free for the language model. Nothing leaves the computer. It starts speaking as soon as the first sentence of a reply is written, and reads times, dates and amounts in reais the way they are said.
 
 The voice can be changed in `.env`: `JARVIS_VOICE` (on or off), `JARVIS_TTS_VOICE`, `JARVIS_TTS_SPEED` and `JARVIS_AUDIO_OUTPUT` (part of the output device's name). If the voice can't start, JARVIS keeps working in text and the reason goes to the log.
+
+### Listening
+
+`/falar` records one question from the microphone and sends it to JARVIS. Speech detection uses Silero VAD, and the recording ends after a short silence. [faster-whisper](https://github.com/SYSTRAN/faster-whisper) then transcribes it on the CPU, in Portuguese. The Whisper model downloads to `data/models/whisper/` the first time `/falar` is used.
+
+Audio and transcripts never leave the computer, and they are never logged or stored: the log only keeps durations and sizes. Settings: `JARVIS_MICROPHONE`, `JARVIS_STT_MODEL` and `JARVIS_VAD_THRESHOLD`.
+
+### Other devices
 
 The speech engine sits behind an interface (`SpeechEngine` in `voice/tts.py`), so another device, such as a future phone app, can use a different voice.
 
@@ -64,7 +73,7 @@ The same tests run on GitHub for every pull request. A pull request can only be 
 | `core/` | Entry point, assistant, messages, tool registry and configuration |
 | `actions/` | Tools JARVIS can use (for now, the calculator) |
 | `ai/` | Communication with Ollama |
-| `voice/` | Speech: the voice engine, playback and model downloads |
+| `voice/` | Speech and listening: voice engine, playback, microphone, speech recognition and model downloads |
 | `data/` | Local data, kept out of Git |
 | `tests/` | Automated tests (pytest) |
 | `memory/`, `security/`, `interface/` | Reserved for upcoming phases |
@@ -72,7 +81,7 @@ The same tests run on GitHub for every pull request. A pull request can only be 
 ## Roadmap
 
 - Persistent memory (SQLite)
-- Voice: speech recognition (Faster-Whisper), the "Hey JARVIS" wake word (openWakeWord) and interruptions
+- Voice: hands-free mode, woken by saying "JARVIS", and interruptions
 - Windows automation
 - Desktop interface (PySide6)
 - Android and smart home integration
@@ -81,4 +90,4 @@ The same tests run on GitHub for every pull request. A pull request can only be 
 
 MIT. See [LICENSE](LICENSE).
 
-Third-party components keep their own licences, and none of them is included in this repository: the Kokoro model is Apache-2.0; `kokoro-onnx`, `onnxruntime` and `sounddevice` are MIT; `phonemizer` and eSpeak NG, which turn text into phonemes for the voice, are GPL-3.0.
+Third-party components keep their own licences, and none of them is included in this repository: the Kokoro model is Apache-2.0; `kokoro-onnx`, `onnxruntime`, `sounddevice`, faster-whisper, the Whisper models and Silero VAD are MIT; `phonemizer` and eSpeak NG, which turn text into phonemes for the voice, are GPL-3.0.

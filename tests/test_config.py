@@ -15,6 +15,9 @@ from core.config import ConfigError, load_config
         ("JARVIS_TTS_VOICE", "pm_santa", "tts_voice", "pm_santa"),
         ("JARVIS_TTS_SPEED", "1.2", "tts_speed", 1.2),
         ("JARVIS_AUDIO_OUTPUT", "Headset", "audio_output", "Headset"),
+        ("JARVIS_MICROPHONE", "USB", "microphone", "USB"),
+        ("JARVIS_STT_MODEL", "medium", "stt_model", "medium"),
+        ("JARVIS_VAD_THRESHOLD", "0.6", "vad_threshold", 0.6),
     ],
 )
 def test_valid_values(monkeypatch, name, value, field, expected):
@@ -35,6 +38,8 @@ def test_valid_values(monkeypatch, name, value, field, expected):
         ("JARVIS_VOICE", "talvez"),
         ("JARVIS_TTS_SPEED", "3"),
         ("JARVIS_TTS_SPEED", "0.1"),
+        ("JARVIS_VAD_THRESHOLD", "1.5"),
+        ("JARVIS_VAD_THRESHOLD", "alto"),
     ],
 )
 def test_invalid_values_are_reported(monkeypatch, name, value):
