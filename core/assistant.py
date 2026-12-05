@@ -45,7 +45,7 @@ class Assistant:
         question = Message(Role.USER, text)
         messages = self._build_messages(question)
         exchange: list[Message] = [question]
-        wrote_text = False
+        last_text = ""
 
         for round_number in range(1, MAX_MODEL_ROUNDS + 1):
             offer_tools = bool(self._tools) and round_number < MAX_MODEL_ROUNDS
@@ -56,12 +56,12 @@ class Assistant:
                     if offer_tools:
                         calls.append(part)
                     continue
-                if not parts and wrote_text:
+                if not parts and last_text and not last_text.endswith("\n"):
                     yield "\n"  # separa o texto de antes e de depois das ferramentas
                 parts.append(part)
+                last_text = part
                 yield part
 
-            wrote_text = wrote_text or bool(parts)
             reply = Message(Role.ASSISTANT, "".join(parts), tool_calls=tuple(calls))
             results = [
                 Message(Role.TOOL, self._tools.run(call), tool_name=call.name) for call in calls
