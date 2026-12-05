@@ -31,6 +31,10 @@ py -3.13 -m venv .venv
 
 To change the model or other options, copy `.env.example` to `.env` and edit it. JARVIS's personality is in `core/config.py`.
 
+## Logs
+
+JARVIS writes a log to `data/logs/jarvis.log`, kept out of Git and rotated at 1 MB, with up to 3 old files. It records errors, response times and sizes, but never the text of your conversations. When something goes wrong, JARVIS shows a short message and the details go to this file.
+
 ## Development
 
 Install the test dependencies and run the tests. They don't need Ollama.

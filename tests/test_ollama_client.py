@@ -1,0 +1,128 @@
+"""Simula o Ollama com um transporte de teste do httpx, sem precisar dele rodando."""
+
+import json
+import logging
+
+import httpx
+import pytest
+
+from ai.ollama_client import OllamaClient, OllamaError
+from core.config import Config
+from core.messages import Message, Role
+
+QUESTION = [Message(Role.USER, "Qual é o meu segredo?")]
+
+
+def chunk(content="", done=False, **extra):
+    return {
+        "model": "qwen3:8b",
+        "created_at": "2026-12-05T12:00:00Z",
+        "message": {"role": "assistant", "content": content},
+        "done": done,
+        **extra,
+    }
+
+
+def ndjson(*parts):
+    return "\n".join(json.dumps(part) for part in parts).encode()
+
+
+def client_for(handler, **config):
+    return OllamaClient(Config(**config), transport=httpx.MockTransport(handler))
+
+
+def raising(error):
+    def handler(request):
+        raise error
+
+    return handler
+
+
+def test_streams_reply_and_logs_metadata_but_not_text(caplog):
+    caplog.set_level(logging.INFO)
+    stream = ndjson(
+        chunk("Seu segredo, "),
+        chunk("Senhor, é bem guardado."),
+        chunk(done=True, done_reason="stop", prompt_eval_count=42),
+    )
+    client = client_for(lambda request: httpx.Response(200, content=stream))
+
+    parts = list(client.chat(QUESTION))
+
+    assert parts == ["Seu segredo, ", "Senhor, é bem guardado."]
+    assert "1 mensagens enviadas, 42 tokens de entrada, 36 caracteres" in caplog.text
+    assert "segredo" not in caplog.text
+
+
+def test_sends_model_options_and_messages():
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, content=ndjson(chunk("ok", done=True)))
+
+    list(client_for(handler, context_tokens=2048, temperature=0.3).chat(QUESTION))
+
+    assert sent["model"] == "qwen3:8b"
+    assert sent["messages"] == [{"role": "user", "content": "Qual é o meu segredo?"}]
+    assert sent["options"] == {"num_ctx": 2048, "temperature": 0.3}
+    assert sent["think"] is False
+
+
+@pytest.mark.parametrize("call", ["check", "chat"])
+def test_ollama_not_running(call, caplog):
+    client = client_for(raising(httpx.ConnectError("connection refused")))
+
+    with pytest.raises(OllamaError, match="Não consegui falar com o Ollama em http://127.0.0.1:11434"):
+        client.check() if call == "check" else list(client.chat(QUESTION))
+    assert "Sem conexão com o Ollama" in caplog.text
+
+
+@pytest.mark.parametrize("call", ["check", "chat"])
+def test_model_not_installed(call):
+    client = client_for(
+        lambda request: httpx.Response(404, json={"error": "model 'qwen3:8b' not found"})
+    )
+
+    with pytest.raises(OllamaError, match="não está instalado. Para instalar: ollama pull qwen3:8b"):
+        client.check() if call == "check" else list(client.chat(QUESTION))
+
+
+def test_timeout_has_its_own_message(caplog):
+    client = client_for(raising(httpx.ReadTimeout("timed out")), timeout_seconds=30)
+
+    with pytest.raises(OllamaError, match="demorou mais de 30 segundos.*JARVIS_TIMEOUT"):
+        list(client.chat(QUESTION))
+    assert "Tempo esgotado" in caplog.text
+
+
+def test_timeout_message_uses_singular_for_one_second():
+    client = client_for(raising(httpx.ReadTimeout("timed out")), timeout_seconds=1)
+
+    with pytest.raises(OllamaError, match="demorou mais de 1 segundo para"):
+        list(client.chat(QUESTION))
+
+
+def test_error_in_the_middle_of_a_reply():
+    stream = ndjson(chunk("Começando a"), {"error": "llama runner process has terminated"})
+    client = client_for(lambda request: httpx.Response(200, content=stream))
+
+    reply = client.chat(QUESTION)
+    assert next(reply) == "Começando a"
+    with pytest.raises(OllamaError, match="O Ollama devolveu um erro: llama runner process has terminated"):
+        next(reply)
+
+
+def test_server_error(caplog):
+    client = client_for(
+        lambda request: httpx.Response(500, json={"error": "model requires more system memory"})
+    )
+
+    with pytest.raises(OllamaError, match="O Ollama devolveu um erro: model requires more system memory"):
+        list(client.chat(QUESTION))
+    assert "status 500" in caplog.text
+
+
+def test_invalid_host():
+    with pytest.raises(OllamaError, match="Endereço do Ollama inválido"):
+        OllamaClient(Config(ollama_host="http://127.0.0.1:abc"))
