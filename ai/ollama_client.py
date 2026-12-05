@@ -4,17 +4,21 @@ import logging
 import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from typing import Any
 
 import httpx
 import ollama
 
 from core.config import Config
-from core.messages import Message
+from core.messages import Message, ToolCall
 
 log = logging.getLogger(__name__)
 
 # Tempo para abrir a conexão. O tempo de resposta do modelo é o JARVIS_TIMEOUT.
 CONNECT_TIMEOUT_SECONDS = 5.0
+
+# Mostrado quando a resposta atinge o tamanho máximo.
+TRUNCATED_NOTICE = "\n(Resposta cortada no limite de tamanho, Senhor. Peça para eu continuar.)"
 
 
 class OllamaError(Exception):
@@ -40,35 +44,51 @@ class OllamaClient:
             self._client.show(self._config.model)
         log.info("Ollama pronto em %s com o modelo %s", self._config.ollama_host, self._config.model)
 
-    def chat(self, messages: Sequence[Message]) -> Iterator[str]:
-        """Envia a conversa ao modelo e devolve a resposta em partes."""
+    def chat(
+        self, messages: Sequence[Message], tools: Sequence[dict[str, Any]] = ()
+    ) -> Iterator[str | ToolCall]:
+        """Envia a conversa ao modelo e devolve a resposta em partes.
+
+        Cada parte é um trecho de texto ou um pedido de ferramenta (`ToolCall`).
+        """
         started = time.monotonic()
         reply_chars = 0
+        tool_calls = 0
         with self._friendly_errors("resposta"):
             stream = self._client.chat(
                 model=self._config.model,
                 messages=[message.to_ollama() for message in messages],
+                tools=list(tools) or None,
                 stream=True,
                 think=self._config.think,
                 options={
                     "num_ctx": self._config.context_tokens,
+                    # Sem limite, um modelo que entra em repetição geraria texto para sempre.
+                    "num_predict": self._config.reply_tokens,
                     "temperature": self._config.temperature,
                 },
             )
             for chunk in stream:
+                for call in chunk.message.tool_calls or ():
+                    tool_calls += 1
+                    yield ToolCall(call.function.name, dict(call.function.arguments or {}))
                 if chunk.message.content:
                     reply_chars += len(chunk.message.content)
                     yield chunk.message.content
                 if chunk.done:
                     log.info(
-                        "Resposta: %d mensagens enviadas, %d tokens de entrada, %d caracteres "
-                        "na resposta, %.1f s, fim: %s",
+                        "Resposta: mensagens=%d tokens_entrada=%d caracteres_resposta=%d "
+                        "pedidos_ferramenta=%d segundos=%.1f fim=%s",
                         len(messages),
                         chunk.prompt_eval_count or 0,
                         reply_chars,
+                        tool_calls,
                         time.monotonic() - started,
                         chunk.done_reason,
                     )
+                    if chunk.done_reason == "length":
+                        log.warning("Resposta cortada no limite de %d tokens", self._config.reply_tokens)
+                        yield TRUNCATED_NOTICE
 
     @contextmanager
     def _friendly_errors(self, operation: str):

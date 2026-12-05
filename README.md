@@ -2,7 +2,7 @@
 
 A personal AI assistant that runs entirely on your own computer. It needs no external APIs or paid services.
 
-JARVIS speaks Brazilian Portuguese. For now it chats in the terminal and remembers what was said during the conversation. Closing it forgets the conversation.
+JARVIS speaks Brazilian Portuguese. For now it chats in the terminal and remembers what was said during the conversation. Closing it forgets the conversation. It knows the current date and time, and uses a built-in calculator for exact arithmetic.
 
 ## Installation
 
@@ -50,11 +50,12 @@ The same tests run on GitHub for every pull request. A pull request can only be 
 
 | Folder | Contents |
 |---|---|
-| `core/` | Entry point, assistant, messages and configuration |
+| `core/` | Entry point, assistant, messages, tool registry and configuration |
+| `actions/` | Tools JARVIS can use (for now, the calculator) |
 | `ai/` | Communication with Ollama |
 | `data/` | Local data, kept out of Git |
 | `tests/` | Automated tests (pytest) |
-| `memory/`, `voice/`, `actions/`, `security/`, `interface/` | Reserved for upcoming phases |
+| `memory/`, `voice/`, `security/`, `interface/` | Reserved for upcoming phases |
 
 ## Roadmap
 

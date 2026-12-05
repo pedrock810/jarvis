@@ -1,9 +1,10 @@
+import re
 from datetime import date
 
 import pytest
 
 from ai.ollama_client import OllamaError
-from core.assistant import REPLY_SHARE, Assistant, _estimate_tokens
+from core.assistant import Assistant, _estimate_tokens
 from core.config import Config
 from core.messages import Message, Role
 
@@ -15,9 +16,11 @@ class FakeClient:
         self.reply = reply
         self.fail_after_first_part = fail_after_first_part
         self.received: list[Message] = []
+        self.tools = None
 
-    def chat(self, messages):
+    def chat(self, messages, tools=()):
         self.received = list(messages)
+        self.tools = list(tools)
         yield self.reply[:5]
         if self.fail_after_first_part:
             raise OllamaError("conexão perdida")
@@ -51,6 +54,8 @@ def test_model_receives_system_prompt_with_date_history_and_question():
     assert system.role is Role.SYSTEM
     assert Config().system_prompt in system.content
     assert f"{date.today():%d/%m/%Y}" in system.content
+    assert re.search(r"\d{2}/\d{2}/\d{4}, \d{2}:\d{2}\.$", system.content)
+    assert client.tools == []  # sem ferramentas registradas, nenhuma é oferecida
     assert [m.content for m in history] == ["Primeira", "Pois não, Senhor."]
     assert (question.role, question.content) == (Role.USER, "Segunda")
 
@@ -86,7 +91,7 @@ def test_reset_forgets_the_conversation():
 
 def test_long_conversation_drops_oldest_whole_turns_to_fit_context():
     assistant, client = make_assistant(reply="r" * 600)
-    budget = Config().context_tokens * (1 - REPLY_SHARE)
+    budget = Config().context_tokens - Config().reply_tokens
 
     for i in range(60):
         "".join(assistant.ask(f"pergunta {i} " + "p" * 300))

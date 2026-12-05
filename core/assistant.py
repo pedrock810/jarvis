@@ -1,14 +1,17 @@
-"""O assistente: personalidade e contexto da conversa."""
+"""O assistente: personalidade, contexto da conversa e uso de ferramentas."""
 
+import json
 from collections.abc import Iterator
-from datetime import date
+from datetime import datetime
 
 from ai.ollama_client import OllamaClient
 from core.config import Config
-from core.messages import Message, Role, Turn
+from core.messages import Message, Role, ToolCall, Turn
+from core.tools import ToolRegistry
 
-# Parte do contexto reservada para a resposta do modelo.
-REPLY_SHARE = 0.25
+# Quantas vezes o modelo é chamado numa mesma pergunta. Na última, ele não recebe
+# ferramentas e precisa responder com o que já tem.
+MAX_MODEL_ROUNDS = 3
 
 WEEKDAYS = (
     "segunda-feira",
@@ -22,9 +25,10 @@ WEEKDAYS = (
 
 
 class Assistant:
-    def __init__(self, config: Config, client: OllamaClient):
+    def __init__(self, config: Config, client: OllamaClient, tools: ToolRegistry | None = None):
         self._config = config
         self._client = client
+        self._tools = tools or ToolRegistry()
         self._turns: list[Turn] = []
 
     @property
@@ -35,27 +39,55 @@ class Assistant:
     def ask(self, text: str) -> Iterator[str]:
         """Envia uma mensagem e devolve a resposta em partes, conforme é gerada.
 
-        A troca só entra no histórico quando a resposta termina.
+        Se o modelo pedir ferramentas, o JARVIS as executa e devolve os resultados ao
+        modelo, que continua a resposta. A troca inteira só entra no histórico quando termina.
         """
         question = Message(Role.USER, text)
-        parts = []
-        for part in self._client.chat(self._build_messages(question)):
-            parts.append(part)
-            yield part
-        self._turns.append((question, Message(Role.ASSISTANT, "".join(parts))))
+        messages = self._build_messages(question)
+        exchange: list[Message] = [question]
+        wrote_text = False
+
+        for round_number in range(1, MAX_MODEL_ROUNDS + 1):
+            offer_tools = bool(self._tools) and round_number < MAX_MODEL_ROUNDS
+            parts: list[str] = []
+            calls: list[ToolCall] = []
+            for part in self._client.chat(messages, self._tools.schemas() if offer_tools else ()):
+                if isinstance(part, ToolCall):
+                    if offer_tools:
+                        calls.append(part)
+                    continue
+                if not parts and wrote_text:
+                    yield "\n"  # separa o texto de antes e de depois das ferramentas
+                parts.append(part)
+                yield part
+
+            wrote_text = wrote_text or bool(parts)
+            reply = Message(Role.ASSISTANT, "".join(parts), tool_calls=tuple(calls))
+            results = [
+                Message(Role.TOOL, self._tools.run(call), tool_name=call.name) for call in calls
+            ]
+            exchange += [reply, *results]
+            messages += [reply, *results]
+            if not calls:
+                break
+
+        self._turns.append(tuple(exchange))
 
     def reset(self) -> None:
         self._turns.clear()
 
     def _build_messages(self, question: Message) -> list[Message]:
-        today = date.today()
+        now = datetime.now()
         system = Message(
             Role.SYSTEM,
             f"{self._config.system_prompt}\n\n"
-            f"Hoje é {WEEKDAYS[today.weekday()]}, {today:%d/%m/%Y}.",
+            "Data e hora atuais, pelo relógio do computador (use-as quando perguntarem): "
+            f"{WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}, {now:%H:%M}.",
         )
-        budget = int(self._config.context_tokens * (1 - REPLY_SHARE))
+        budget = self._config.context_tokens - self._config.reply_tokens
         budget -= _estimate_tokens(system) + _estimate_tokens(question)
+        if self._tools:
+            budget -= len(json.dumps(self._tools.schemas(), ensure_ascii=False)) // 3
 
         # Descarta as trocas mais antigas até a conversa caber no contexto.
         used = sum(map(_estimate_tokens, self.history))
@@ -66,4 +98,7 @@ class Assistant:
 
 def _estimate_tokens(message: Message) -> int:
     """Estimativa folgada: cerca de 3 caracteres por token em português."""
-    return len(message.content) // 3 + 5
+    size = len(message.content)
+    if message.tool_calls:
+        size += len(json.dumps([call.to_ollama() for call in message.tool_calls], ensure_ascii=False))
+    return size // 3 + 5

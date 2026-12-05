@@ -6,7 +6,7 @@ import logging
 import httpx
 import pytest
 
-from ai.ollama_client import OllamaClient, OllamaError
+from ai.ollama_client import TRUNCATED_NOTICE, OllamaClient, OllamaError
 from core.config import Config
 from core.messages import Message, Role
 
@@ -50,8 +50,18 @@ def test_streams_reply_and_logs_metadata_but_not_text(caplog):
     parts = list(client.chat(QUESTION))
 
     assert parts == ["Seu segredo, ", "Senhor, é bem guardado."]
-    assert "1 mensagens enviadas, 42 tokens de entrada, 36 caracteres" in caplog.text
+    assert "mensagens=1 tokens_entrada=42 caracteres_resposta=36 pedidos_ferramenta=0" in caplog.text
     assert "segredo" not in caplog.text
+
+
+def test_reply_cut_at_the_size_limit_is_flagged(caplog):
+    stream = ndjson(chunk("Uma resposta muito"), chunk(done=True, done_reason="length"))
+    client = client_for(lambda request: httpx.Response(200, content=stream))
+
+    parts = list(client.chat(QUESTION))
+
+    assert parts == ["Uma resposta muito", TRUNCATED_NOTICE]
+    assert "Resposta cortada no limite de 1024 tokens" in caplog.text
 
 
 def test_sends_model_options_and_messages():
@@ -65,7 +75,7 @@ def test_sends_model_options_and_messages():
 
     assert sent["model"] == "qwen3:8b"
     assert sent["messages"] == [{"role": "user", "content": "Qual é o meu segredo?"}]
-    assert sent["options"] == {"num_ctx": 2048, "temperature": 0.3}
+    assert sent["options"] == {"num_ctx": 2048, "num_predict": 512, "temperature": 0.3}
     assert sent["think"] is False
 
 
