@@ -31,13 +31,23 @@ py -3.13 -m venv .venv
 
 To change the model or other options, copy `.env.example` to `.env` and edit it. JARVIS's personality is in `core/config.py`.
 
+## Development
+
+Install the test dependencies and run the tests. They don't need Ollama.
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m pytest
+```
+
 ## Project structure
 
 | Folder | Contents |
 |---|---|
-| `core/` | Entry point, assistant and configuration |
+| `core/` | Entry point, assistant, messages and configuration |
 | `ai/` | Communication with Ollama |
 | `data/` | Local data, kept out of Git |
+| `tests/` | Automated tests (pytest) |
 | `memory/`, `voice/`, `actions/`, `security/`, `interface/` | Reserved for upcoming phases |
 
 ## Roadmap

@@ -1,12 +1,13 @@
 """Comunicação com o modelo de linguagem local, através do Ollama."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 
 import httpx
 import ollama
 
 from core.config import Config
+from core.messages import Message
 
 
 class OllamaError(Exception):
@@ -26,12 +27,12 @@ class OllamaClient:
         with self._friendly_errors():
             self._client.show(self._config.model)
 
-    def chat(self, messages: list[dict[str, str]]) -> Iterator[str]:
+    def chat(self, messages: Sequence[Message]) -> Iterator[str]:
         """Envia a conversa ao modelo e devolve a resposta em partes."""
         with self._friendly_errors():
             stream = self._client.chat(
                 model=self._config.model,
-                messages=messages,
+                messages=[message.to_ollama() for message in messages],
                 stream=True,
                 think=self._config.think,
                 options={

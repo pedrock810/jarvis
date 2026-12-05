@@ -1,0 +1,107 @@
+from datetime import date
+
+import pytest
+
+from ai.ollama_client import OllamaError
+from core.assistant import REPLY_SHARE, Assistant, _estimate_tokens
+from core.config import Config
+from core.messages import Message, Role
+
+
+class FakeClient:
+    """Faz o papel do Ollama: guarda o que recebeu e devolve uma resposta fixa."""
+
+    def __init__(self, reply="Pois não, Senhor.", fail_after_first_part=False):
+        self.reply = reply
+        self.fail_after_first_part = fail_after_first_part
+        self.received: list[Message] = []
+
+    def chat(self, messages):
+        self.received = list(messages)
+        yield self.reply[:5]
+        if self.fail_after_first_part:
+            raise OllamaError("conexão perdida")
+        yield self.reply[5:]
+
+
+def make_assistant(**client_options):
+    client = FakeClient(**client_options)
+    return Assistant(Config(), client), client
+
+
+def test_reply_is_streamed_and_stored_as_a_turn():
+    assistant, client = make_assistant()
+
+    reply = "".join(assistant.ask("Olá"))
+
+    assert reply == "Pois não, Senhor."
+    assert [(m.role, m.content) for m in assistant.history] == [
+        (Role.USER, "Olá"),
+        (Role.ASSISTANT, "Pois não, Senhor."),
+    ]
+
+
+def test_model_receives_system_prompt_with_date_history_and_question():
+    assistant, client = make_assistant()
+    "".join(assistant.ask("Primeira"))
+
+    "".join(assistant.ask("Segunda"))
+
+    system, *history, question = client.received
+    assert system.role is Role.SYSTEM
+    assert Config().system_prompt in system.content
+    assert f"{date.today():%d/%m/%Y}" in system.content
+    assert [m.content for m in history] == ["Primeira", "Pois não, Senhor."]
+    assert (question.role, question.content) == (Role.USER, "Segunda")
+
+
+def test_failed_reply_stays_out_of_history():
+    assistant, _ = make_assistant(fail_after_first_part=True)
+
+    with pytest.raises(OllamaError):
+        "".join(assistant.ask("Olá"))
+
+    assert assistant.history == ()
+
+
+def test_interrupted_reply_stays_out_of_history():
+    assistant, _ = make_assistant()
+
+    reply = assistant.ask("Olá")
+    next(reply)
+    reply.close()  # o que acontece quando o usuário aperta Ctrl+C
+
+    assert assistant.history == ()
+
+
+def test_reset_forgets_the_conversation():
+    assistant, client = make_assistant()
+    "".join(assistant.ask("Meu cachorro se chama Feijão"))
+
+    assistant.reset()
+    "".join(assistant.ask("Como se chama meu cachorro?"))
+
+    assert [m.role for m in client.received] == [Role.SYSTEM, Role.USER]
+
+
+def test_long_conversation_drops_oldest_whole_turns_to_fit_context():
+    assistant, client = make_assistant(reply="r" * 600)
+    budget = Config().context_tokens * (1 - REPLY_SHARE)
+
+    for i in range(60):
+        "".join(assistant.ask(f"pergunta {i} " + "p" * 300))
+        assert sum(map(_estimate_tokens, client.received)) <= budget
+
+    _, *history, _ = client.received
+    assert 0 < len(history) < 2 * 59
+    assert [m.role for m in history] == [Role.USER, Role.ASSISTANT] * (len(history) // 2)
+    assert history[-2].content.startswith("pergunta 58 ")
+
+
+def test_question_larger_than_context_is_sent_alone():
+    assistant, client = make_assistant()
+    "".join(assistant.ask("curta"))
+
+    "".join(assistant.ask("x" * 50_000))
+
+    assert [m.role for m in client.received] == [Role.SYSTEM, Role.USER]
