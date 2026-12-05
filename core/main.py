@@ -10,6 +10,7 @@ from core.assistant import Assistant
 from core.config import ConfigError, load_config
 from core.log import setup_logging
 from core.tools import ToolRegistry
+from voice.stt import SpeechInput, start_speech_input
 from voice.tts import Speaker, start_speaker
 
 log = logging.getLogger(__name__)
@@ -17,6 +18,7 @@ log = logging.getLogger(__name__)
 HELP = """\
 /ajuda   mostra esta ajuda
 /limpar  esquece a conversa atual
+/falar   faz uma pergunta por voz, pelo microfone
 /voz     liga ou desliga a fala
 /sair    encerra o JARVIS
 Ctrl+C   interrompe uma resposta ou a fala"""
@@ -51,6 +53,7 @@ def main() -> int:
     assistant = Assistant(config, client, ToolRegistry([calculator.TOOL]))
     speaker = start_speaker(config) if config.voice_enabled else None
     speaking = speaker is not None
+    speech_input: SpeechInput | None | bool = None  # preparado no primeiro /falar; False se falhou
     print(f"JARVIS pronto ({config.model}). Digite /ajuda para ver os comandos.")
 
     while True:
@@ -76,6 +79,13 @@ def main() -> int:
                 break
             case "/ajuda":
                 print(HELP)
+            case "/falar":
+                if speech_input is None:
+                    speech_input = start_speech_input(config) or False
+                if speech_input is False:
+                    print("A escuta não está disponível. O motivo está no log.")
+                elif heard := hear(speech_input, speaker):
+                    reply(assistant, heard, config.log_file, speaker if speaking else None)
             case "/voz":
                 if speaker is None:
                     print("A voz não está disponível. O motivo está no log.")
@@ -121,6 +131,27 @@ def reply(assistant: Assistant, text: str, log_file: Path, speaker: Speaker | No
         print(f"\n{_unexpected_error_message(log_file)}", file=sys.stderr)
     if speaker:
         speaker.stop()
+
+
+def hear(speech_input: SpeechInput, speaker: Speaker | None = None) -> str | None:
+    """Ouve uma pergunta pelo microfone e mostra o que foi entendido."""
+    if speaker:
+        speaker.stop()  # para o microfone não ouvir a própria voz do JARVIS
+    print("Ouvindo... pode falar.", flush=True)
+    try:
+        text = speech_input.listen_once()
+    except KeyboardInterrupt:
+        print("(escuta cancelada)")
+        return None
+    except Exception:
+        log.exception("Erro inesperado ao ouvir")
+        print("Não consegui ouvir pelo microfone. Os detalhes ficaram no log.", file=sys.stderr)
+        return None
+    if not text:
+        print("Não ouvi nada. Tente de novo com /falar.")
+        return None
+    print(f"\nVocê (voz): {text}")
+    return text
 
 
 def _unexpected_error_message(log_file: Path) -> str:

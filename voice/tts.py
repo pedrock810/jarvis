@@ -17,6 +17,8 @@ from typing import Protocol
 
 import numpy as np
 
+from voice.audio import find_device
+
 log = logging.getLogger(__name__)
 
 
@@ -64,7 +66,7 @@ class SoundDevicePlayer:
         import sounddevice
 
         self._sd = sounddevice
-        self._device = _find_output_device(sounddevice, device)
+        self._device = find_device(sounddevice, device, "output")
         # Falha já na partida, e não na primeira frase, se não houver saída de áudio.
         sounddevice.check_output_settings(device=self._device, samplerate=sample_rate, channels=1, dtype="float32")
         self._stopped = threading.Event()
@@ -81,18 +83,6 @@ class SoundDevicePlayer:
 
     def stop(self) -> None:
         self._stopped.set()
-
-
-def _find_output_device(sounddevice, wanted: str | None) -> int | None:
-    if not wanted:
-        return None
-    if wanted.isdigit():
-        return int(wanted)
-    for index, device in enumerate(sounddevice.query_devices()):
-        if device["max_output_channels"] > 0 and wanted.lower() in device["name"].lower():
-            return index
-    log.warning("Saída de áudio '%s' não encontrada; usando a padrão", wanted)
-    return None
 
 
 def start_speaker(config) -> "Speaker | None":
