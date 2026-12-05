@@ -96,6 +96,13 @@ def test_timeout_has_its_own_message(caplog):
     assert "Tempo esgotado" in caplog.text
 
 
+def test_timeout_message_uses_singular_for_one_second():
+    client = client_for(raising(httpx.ReadTimeout("timed out")), timeout_seconds=1)
+
+    with pytest.raises(OllamaError, match="demorou mais de 1 segundo para"):
+        list(client.chat(QUESTION))
+
+
 def test_error_in_the_middle_of_a_reply():
     stream = ndjson(chunk("Começando a"), {"error": "llama runner process has terminated"})
     client = client_for(lambda request: httpx.Response(200, content=stream))

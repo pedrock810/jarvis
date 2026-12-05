@@ -84,8 +84,10 @@ class OllamaClient:
             raise OllamaError(f"O Ollama devolveu um erro: {error.error}") from error
         except httpx.TimeoutException as error:
             log.error("Tempo esgotado na %s: %s", operation, type(error).__name__)
+            seconds = self._config.timeout_seconds
+            unit = "segundo" if seconds == 1 else "segundos"
             raise OllamaError(
-                f"O modelo demorou mais de {self._config.timeout_seconds:g} segundos para responder. "
+                f"O modelo demorou mais de {seconds:g} {unit} para responder. "
                 "Tente de novo ou aumente JARVIS_TIMEOUT no arquivo .env."
             ) from error
         except (ConnectionError, httpx.TransportError) as error:
