@@ -45,7 +45,7 @@ class Assistant:
         question = Message(Role.USER, text)
         messages = self._build_messages(question)
         exchange: list[Message] = [question]
-        wrote_text = False
+        last_text = ""
 
         for round_number in range(1, MAX_MODEL_ROUNDS + 1):
             offer_tools = bool(self._tools) and round_number < MAX_MODEL_ROUNDS
@@ -56,12 +56,12 @@ class Assistant:
                     if offer_tools:
                         calls.append(part)
                     continue
-                if not parts and wrote_text:
+                if not parts and last_text and not last_text.endswith("\n"):
                     yield "\n"  # separa o texto de antes e de depois das ferramentas
                 parts.append(part)
+                last_text = part
                 yield part
 
-            wrote_text = wrote_text or bool(parts)
             reply = Message(Role.ASSISTANT, "".join(parts), tool_calls=tuple(calls))
             results = [
                 Message(Role.TOOL, self._tools.run(call), tool_name=call.name) for call in calls
@@ -82,7 +82,8 @@ class Assistant:
             Role.SYSTEM,
             f"{self._config.system_prompt}\n\n"
             "Data e hora atuais, pelo relógio do computador (use-as quando perguntarem): "
-            f"{WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}, {now:%H:%M}.",
+            f"{WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}, {now:%H:%M}.\n"
+            f"Cumprimento certo para esta hora: {greeting_for(now.hour)}.",
         )
         budget = self._config.context_tokens - self._config.reply_tokens
         budget -= _estimate_tokens(system) + _estimate_tokens(question)
@@ -94,6 +95,14 @@ class Assistant:
         while self._turns and used > budget:
             used -= sum(map(_estimate_tokens, self._turns.pop(0)))
         return [system, *self.history, question]
+
+
+def greeting_for(hour: int) -> str:
+    if 5 <= hour < 12:
+        return "bom dia"
+    if 12 <= hour < 18:
+        return "boa tarde"
+    return "boa noite"
 
 
 def _estimate_tokens(message: Message) -> int:

@@ -134,6 +134,14 @@ def test_text_before_and_after_tools_is_separated():
     assert reply == "Vou calcular.\nDeu 2."
 
 
+def test_no_extra_separator_when_text_already_ends_with_a_line_break():
+    client = ScriptedClient(["Vamos à conta:\n\n", ToolCall("add", {"a": 1, "b": 1})], ["Deu 2."])
+
+    _, reply = run(client)
+
+    assert reply == "Vamos à conta:\n\nDeu 2."
+
+
 def test_interrupted_tool_exchange_stays_out_of_history():
     client = ScriptedClient([ToolCall("add", {"a": 1, "b": 1})], ["Deu ", "2."])
     assistant = Assistant(Config(), client, TOOLS)
