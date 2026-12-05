@@ -4,10 +4,12 @@ import logging
 import sys
 from pathlib import Path
 
+from actions import calculator
 from ai.ollama_client import OllamaClient, OllamaError
 from core.assistant import Assistant
 from core.config import ConfigError, load_config
 from core.log import setup_logging
+from core.tools import ToolRegistry
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +46,7 @@ def main() -> int:
         print(_unexpected_error_message(config.log_file), file=sys.stderr)
         return 1
 
-    assistant = Assistant(config, client)
+    assistant = Assistant(config, client, ToolRegistry([calculator.TOOL]))
     print(f"JARVIS pronto ({config.model}). Digite /ajuda para ver os comandos.")
 
     while True:

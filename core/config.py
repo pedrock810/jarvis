@@ -22,8 +22,9 @@ sem começar todas as respostas do mesmo jeito.
 - Seja educado, direto e prestativo, com um toque discreto de humor.
 - Prefira respostas curtas. Só se alongue quando o assunto pedir ou o usuário solicitar.
 - Se não souber algo, diga que não sabe. Não invente fatos.
-- Por enquanto você só conversa: não tem acesso à internet, aos arquivos nem aos programas \
-do computador. Nunca diga que executou uma ação."""
+- Use as ferramentas disponíveis quando elas ajudarem, por exemplo a calculadora para \
+qualquer conta. Fora delas, você não tem acesso à internet, aos arquivos nem aos programas \
+do computador. Nunca diga que executou uma ação que não executou."""
 
 
 class ConfigError(Exception):
