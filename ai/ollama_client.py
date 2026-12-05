@@ -1,5 +1,7 @@
 """Comunicação com o modelo de linguagem local, através do Ollama."""
 
+import logging
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 
@@ -9,27 +11,40 @@ import ollama
 from core.config import Config
 from core.messages import Message
 
+log = logging.getLogger(__name__)
+
+# Tempo para abrir a conexão. O tempo de resposta do modelo é o JARVIS_TIMEOUT.
+CONNECT_TIMEOUT_SECONDS = 5.0
+
 
 class OllamaError(Exception):
     """Falha ao falar com o Ollama, com uma mensagem pronta para mostrar ao usuário."""
 
 
 class OllamaClient:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, transport: httpx.BaseTransport | None = None):
+        """`transport` permite simular o Ollama nos testes."""
         self._config = config
+        timeout = httpx.Timeout(config.timeout_seconds, connect=CONNECT_TIMEOUT_SECONDS)
         try:
-            self._client = ollama.Client(host=config.ollama_host)
+            self._client = ollama.Client(
+                host=config.ollama_host, timeout=timeout, transport=transport
+            )
         except (httpx.InvalidURL, ValueError) as error:
+            log.error("Endereço do Ollama inválido: %s", config.ollama_host)
             raise OllamaError(f"Endereço do Ollama inválido: {config.ollama_host}") from error
 
     def check(self) -> None:
         """Confirma que o Ollama está rodando e que o modelo está instalado."""
-        with self._friendly_errors():
+        with self._friendly_errors("verificação"):
             self._client.show(self._config.model)
+        log.info("Ollama pronto em %s com o modelo %s", self._config.ollama_host, self._config.model)
 
     def chat(self, messages: Sequence[Message]) -> Iterator[str]:
         """Envia a conversa ao modelo e devolve a resposta em partes."""
-        with self._friendly_errors():
+        started = time.monotonic()
+        reply_chars = 0
+        with self._friendly_errors("resposta"):
             stream = self._client.chat(
                 model=self._config.model,
                 messages=[message.to_ollama() for message in messages],
@@ -42,20 +57,39 @@ class OllamaClient:
             )
             for chunk in stream:
                 if chunk.message.content:
+                    reply_chars += len(chunk.message.content)
                     yield chunk.message.content
+                if chunk.done:
+                    log.info(
+                        "Resposta: %d mensagens enviadas, %d tokens de entrada, %d caracteres "
+                        "na resposta, %.1f s, fim: %s",
+                        len(messages),
+                        chunk.prompt_eval_count or 0,
+                        reply_chars,
+                        time.monotonic() - started,
+                        chunk.done_reason,
+                    )
 
     @contextmanager
-    def _friendly_errors(self):
+    def _friendly_errors(self, operation: str):
         try:
             yield
         except ollama.ResponseError as error:
+            log.error("Erro do Ollama na %s (status %s): %s", operation, error.status_code, error.error)
             if error.status_code == 404:
                 raise OllamaError(
                     f"O modelo '{self._config.model}' não está instalado. "
                     f"Para instalar: ollama pull {self._config.model}"
                 ) from error
             raise OllamaError(f"O Ollama devolveu um erro: {error.error}") from error
+        except httpx.TimeoutException as error:
+            log.error("Tempo esgotado na %s: %s", operation, type(error).__name__)
+            raise OllamaError(
+                f"O modelo demorou mais de {self._config.timeout_seconds:g} segundos para responder. "
+                "Tente de novo ou aumente JARVIS_TIMEOUT no arquivo .env."
+            ) from error
         except (ConnectionError, httpx.TransportError) as error:
+            log.error("Sem conexão com o Ollama na %s: %s", operation, type(error).__name__)
             raise OllamaError(
                 f"Não consegui falar com o Ollama em {self._config.ollama_host}. "
                 "Verifique se ele está aberto."

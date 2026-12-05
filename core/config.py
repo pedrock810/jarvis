@@ -37,6 +37,9 @@ class Config:
     context_tokens: int = 4096
     temperature: float = 0.7
     think: bool = False
+    timeout_seconds: float = 120.0
+    log_level: str = "INFO"
+    log_file: Path = BASE_DIR / "data" / "logs" / "jarvis.log"
     system_prompt: str = SYSTEM_PROMPT
 
 
@@ -48,6 +51,8 @@ def load_config() -> Config:
         context_tokens=_read("JARVIS_CONTEXT_TOKENS", int, Config.context_tokens),
         temperature=_read("JARVIS_TEMPERATURE", float, Config.temperature),
         think=_read("JARVIS_THINK", _parse_bool, Config.think),
+        timeout_seconds=_read("JARVIS_TIMEOUT", _parse_positive_float, Config.timeout_seconds),
+        log_level=_read("JARVIS_LOG_LEVEL", _parse_log_level, Config.log_level),
     )
 
 
@@ -66,3 +71,16 @@ def _parse_bool(value: str) -> bool:
     if value.lower() not in options:
         raise ValueError(value)
     return options[value.lower()]
+
+
+def _parse_positive_float(value: str) -> float:
+    number = float(value)
+    if not number > 0:
+        raise ValueError(value)
+    return number
+
+
+def _parse_log_level(value: str) -> str:
+    if value.upper() not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
+        raise ValueError(value)
+    return value.upper()
