@@ -17,6 +17,9 @@ log = logging.getLogger(__name__)
 # Tempo para abrir a conexão. O tempo de resposta do modelo é o JARVIS_TIMEOUT.
 CONNECT_TIMEOUT_SECONDS = 5.0
 
+# Mostrado quando a resposta atinge o tamanho máximo.
+TRUNCATED_NOTICE = "\n(Resposta cortada no limite de tamanho, Senhor. Peça para eu continuar.)"
+
 
 class OllamaError(Exception):
     """Falha ao falar com o Ollama, com uma mensagem pronta para mostrar ao usuário."""
@@ -60,6 +63,8 @@ class OllamaClient:
                 think=self._config.think,
                 options={
                     "num_ctx": self._config.context_tokens,
+                    # Sem limite, um modelo que entra em repetição geraria texto para sempre.
+                    "num_predict": self._config.reply_tokens,
                     "temperature": self._config.temperature,
                 },
             )
@@ -72,8 +77,8 @@ class OllamaClient:
                     yield chunk.message.content
                 if chunk.done:
                     log.info(
-                        "Resposta: %d mensagens enviadas, %d tokens de entrada, %d caracteres "
-                        "na resposta, %d pedidos de ferramenta, %.1f s, fim: %s",
+                        "Resposta: mensagens=%d tokens_entrada=%d caracteres_resposta=%d "
+                        "pedidos_ferramenta=%d segundos=%.1f fim=%s",
                         len(messages),
                         chunk.prompt_eval_count or 0,
                         reply_chars,
@@ -81,6 +86,9 @@ class OllamaClient:
                         time.monotonic() - started,
                         chunk.done_reason,
                     )
+                    if chunk.done_reason == "length":
+                        log.warning("Resposta cortada no limite de %d tokens", self._config.reply_tokens)
+                        yield TRUNCATED_NOTICE
 
     @contextmanager
     def _friendly_errors(self, operation: str):

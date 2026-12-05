@@ -23,7 +23,9 @@ sem começar todas as respostas do mesmo jeito.
 - Prefira respostas curtas. Só se alongue quando o assunto pedir ou o usuário solicitar.
 - Se não souber algo, diga que não sabe. Não invente fatos.
 - Use as ferramentas disponíveis quando elas ajudarem, por exemplo a calculadora para \
-qualquer conta. Fora delas, você não tem acesso à internet, aos arquivos nem aos programas \
+qualquer conta. O usuário não vê os resultados das ferramentas: diga sempre o resultado \
+na sua resposta.
+- Fora das ferramentas, você não tem acesso à internet, aos arquivos nem aos programas \
 do computador. Nunca diga que executou uma ação que não executou."""
 
 
@@ -42,6 +44,11 @@ class Config:
     log_level: str = "INFO"
     log_file: Path = BASE_DIR / "data" / "logs" / "jarvis.log"
     system_prompt: str = SYSTEM_PROMPT
+
+    @property
+    def reply_tokens(self) -> int:
+        """Tamanho máximo de uma resposta: um quarto do contexto, reservado para ela."""
+        return self.context_tokens // 4
 
 
 def load_config() -> Config:

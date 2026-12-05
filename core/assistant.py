@@ -9,9 +9,6 @@ from core.config import Config
 from core.messages import Message, Role, ToolCall, Turn
 from core.tools import ToolRegistry
 
-# Parte do contexto reservada para a resposta do modelo.
-REPLY_SHARE = 0.25
-
 # Quantas vezes o modelo é chamado numa mesma pergunta. Na última, ele não recebe
 # ferramentas e precisa responder com o que já tem.
 MAX_MODEL_ROUNDS = 3
@@ -84,9 +81,10 @@ class Assistant:
         system = Message(
             Role.SYSTEM,
             f"{self._config.system_prompt}\n\n"
-            f"Agora é {WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}, {now:%H:%M}.",
+            "Data e hora atuais, pelo relógio do computador (use-as quando perguntarem): "
+            f"{WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}, {now:%H:%M}.",
         )
-        budget = int(self._config.context_tokens * (1 - REPLY_SHARE))
+        budget = self._config.context_tokens - self._config.reply_tokens
         budget -= _estimate_tokens(system) + _estimate_tokens(question)
         if self._tools:
             budget -= len(json.dumps(self._tools.schemas(), ensure_ascii=False)) // 3

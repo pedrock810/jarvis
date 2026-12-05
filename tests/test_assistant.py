@@ -4,7 +4,7 @@ from datetime import date
 import pytest
 
 from ai.ollama_client import OllamaError
-from core.assistant import REPLY_SHARE, Assistant, _estimate_tokens
+from core.assistant import Assistant, _estimate_tokens
 from core.config import Config
 from core.messages import Message, Role
 
@@ -91,7 +91,7 @@ def test_reset_forgets_the_conversation():
 
 def test_long_conversation_drops_oldest_whole_turns_to_fit_context():
     assistant, client = make_assistant(reply="r" * 600)
-    budget = Config().context_tokens * (1 - REPLY_SHARE)
+    budget = Config().context_tokens - Config().reply_tokens
 
     for i in range(60):
         "".join(assistant.ask(f"pergunta {i} " + "p" * 300))
