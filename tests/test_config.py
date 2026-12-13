@@ -11,6 +11,10 @@ from core.config import ConfigError, load_config
         ("JARVIS_LOG_LEVEL", "debug", "log_level", "DEBUG"),
         ("JARVIS_THINK", "sim", "think", True),
         ("JARVIS_CONTEXT_TOKENS", "8192", "context_tokens", 8192),
+        ("JARVIS_VOICE", "false", "voice_enabled", False),
+        ("JARVIS_TTS_VOICE", "pm_santa", "tts_voice", "pm_santa"),
+        ("JARVIS_TTS_SPEED", "1.2", "tts_speed", 1.2),
+        ("JARVIS_AUDIO_OUTPUT", "Headset", "audio_output", "Headset"),
     ],
 )
 def test_valid_values(monkeypatch, name, value, field, expected):
@@ -28,6 +32,9 @@ def test_valid_values(monkeypatch, name, value, field, expected):
         ("JARVIS_LOG_LEVEL", "verbose"),
         ("JARVIS_THINK", "talvez"),
         ("JARVIS_CONTEXT_TOKENS", "muito"),
+        ("JARVIS_VOICE", "talvez"),
+        ("JARVIS_TTS_SPEED", "3"),
+        ("JARVIS_TTS_SPEED", "0.1"),
     ],
 )
 def test_invalid_values_are_reported(monkeypatch, name, value):

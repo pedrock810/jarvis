@@ -2,7 +2,7 @@
 
 A personal AI assistant that runs entirely on your own computer. It needs no external APIs or paid services.
 
-JARVIS speaks Brazilian Portuguese. For now it chats in the terminal and remembers what was said during the conversation. Closing it forgets the conversation. It knows the current date and time, and uses a built-in calculator for exact arithmetic.
+JARVIS speaks Brazilian Portuguese. For now it chats in the terminal, reads its replies aloud with a local voice, and remembers what was said during the conversation. Closing it forgets the conversation. It knows the current date and time, and uses a built-in calculator for exact arithmetic.
 
 ## Installation
 
@@ -14,6 +14,8 @@ py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
+The first time JARVIS starts, it downloads its voice model (about 350 MB) to `data/models/` and checks each file's SHA-256 before using it.
+
 ## Usage
 
 ```powershell
@@ -24,12 +26,21 @@ py -3.13 -m venv .venv
 |---|---|
 | `/ajuda` | Shows the commands |
 | `/limpar` | Forgets the current conversation |
+| `/voz` | Turns speech on or off |
 | `/sair` | Quits JARVIS |
-| `Ctrl+C` | Stops a reply |
+| `Ctrl+C` | Stops a reply, or stops JARVIS speaking |
 
 ## Configuration
 
 To change the model or other options, copy `.env.example` to `.env` and edit it. JARVIS's personality is in `core/config.py`.
+
+## Voice
+
+JARVIS speaks with [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (voice `pm_alex`), running on the CPU so the GPU stays free for the language model. Nothing leaves the computer. It starts speaking as soon as the first sentence of a reply is written, and reads times, dates and amounts in reais the way they are said.
+
+The voice can be changed in `.env`: `JARVIS_VOICE` (on or off), `JARVIS_TTS_VOICE`, `JARVIS_TTS_SPEED` and `JARVIS_AUDIO_OUTPUT` (part of the output device's name). If the voice can't start, JARVIS keeps working in text and the reason goes to the log.
+
+The speech engine sits behind an interface (`SpeechEngine` in `voice/tts.py`), so another device, such as a future phone app, can use a different voice.
 
 ## Logs
 
@@ -53,14 +64,15 @@ The same tests run on GitHub for every pull request. A pull request can only be 
 | `core/` | Entry point, assistant, messages, tool registry and configuration |
 | `actions/` | Tools JARVIS can use (for now, the calculator) |
 | `ai/` | Communication with Ollama |
+| `voice/` | Speech: the voice engine, playback and model downloads |
 | `data/` | Local data, kept out of Git |
 | `tests/` | Automated tests (pytest) |
-| `memory/`, `voice/`, `security/`, `interface/` | Reserved for upcoming phases |
+| `memory/`, `security/`, `interface/` | Reserved for upcoming phases |
 
 ## Roadmap
 
 - Persistent memory (SQLite)
-- Voice: Faster-Whisper, OpenWakeWord and Piper
+- Voice: speech recognition (Faster-Whisper), the "Hey JARVIS" wake word (openWakeWord) and interruptions
 - Windows automation
 - Desktop interface (PySide6)
 - Android and smart home integration
@@ -68,3 +80,5 @@ The same tests run on GitHub for every pull request. A pull request can only be 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+Third-party components keep their own licences, and none of them is included in this repository: the Kokoro model is Apache-2.0; `kokoro-onnx`, `onnxruntime` and `sounddevice` are MIT; `phonemizer` and eSpeak NG, which turn text into phonemes for the voice, are GPL-3.0.

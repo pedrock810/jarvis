@@ -10,14 +10,16 @@ from core.assistant import Assistant
 from core.config import ConfigError, load_config
 from core.log import setup_logging
 from core.tools import ToolRegistry
+from voice.tts import Speaker, start_speaker
 
 log = logging.getLogger(__name__)
 
 HELP = """\
 /ajuda   mostra esta ajuda
 /limpar  esquece a conversa atual
+/voz     liga ou desliga a fala
 /sair    encerra o JARVIS
-Ctrl+C   interrompe uma resposta"""
+Ctrl+C   interrompe uma resposta ou a fala"""
 
 
 def main() -> int:
@@ -47,12 +49,23 @@ def main() -> int:
         return 1
 
     assistant = Assistant(config, client, ToolRegistry([calculator.TOOL]))
+    speaker = start_speaker(config) if config.voice_enabled else None
+    speaking = speaker is not None
     print(f"JARVIS pronto ({config.model}). Digite /ajuda para ver os comandos.")
 
     while True:
         try:
             text = input("\nVocê: ").strip()
-        except (EOFError, KeyboardInterrupt):
+        except KeyboardInterrupt:
+            if speaker and speaker.busy:
+                speaker.stop()  # o primeiro Ctrl+C só cala a voz
+                continue
+            print()
+            break
+        except EOFError:
+            # A entrada redirecionada chegou ao fim: deixa terminar de falar antes de sair.
+            if speaker:
+                speaker.wait(timeout=120)
             print()
             break
 
@@ -63,6 +76,13 @@ def main() -> int:
                 break
             case "/ajuda":
                 print(HELP)
+            case "/voz":
+                if speaker is None:
+                    print("A voz não está disponível. O motivo está no log.")
+                else:
+                    speaking = not speaking
+                    speaker.stop()
+                    print("Voz ligada." if speaking else "Voz desligada.")
             case "/limpar":
                 assistant.reset()
                 log.info("Conversa esquecida a pedido do usuário")
@@ -70,18 +90,27 @@ def main() -> int:
             case command if command.startswith("/"):
                 print("Comando desconhecido. Digite /ajuda para ver os comandos.")
             case _:
-                reply(assistant, text, config.log_file)
+                reply(assistant, text, config.log_file, speaker if speaking else None)
 
+    if speaker:
+        speaker.close()
     log.info("JARVIS encerrado")
     return 0
 
 
-def reply(assistant: Assistant, text: str, log_file: Path) -> None:
+def reply(assistant: Assistant, text: str, log_file: Path, speaker: Speaker | None = None) -> None:
+    if speaker:
+        speaker.stop()  # uma nova pergunta substitui o que ainda estava sendo falado
     print("\nJARVIS: ", end="", flush=True)
     try:
         for part in assistant.ask(text):
             print(part, end="", flush=True)
+            if speaker:
+                speaker.feed(part)
         print()
+        if speaker:
+            speaker.flush()
+        return
     except KeyboardInterrupt:
         log.info("Resposta interrompida pelo usuário")
         print("\n(resposta interrompida)")
@@ -90,6 +119,8 @@ def reply(assistant: Assistant, text: str, log_file: Path) -> None:
     except Exception:
         log.exception("Erro inesperado durante a resposta")
         print(f"\n{_unexpected_error_message(log_file)}", file=sys.stderr)
+    if speaker:
+        speaker.stop()
 
 
 def _unexpected_error_message(log_file: Path) -> str:
