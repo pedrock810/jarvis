@@ -1,10 +1,10 @@
 import re
-from datetime import date
+from datetime import datetime
 
 import pytest
 
 from ai.ollama_client import OllamaError
-from core.assistant import Assistant, _estimate_tokens, greeting_for
+from core.assistant import Assistant, _estimate_tokens, greeting_for, spoken_date
 from core.config import Config
 from core.messages import Message, Role
 
@@ -53,8 +53,8 @@ def test_model_receives_system_prompt_with_date_history_and_question():
     system, *history, question = client.received
     assert system.role is Role.SYSTEM
     assert Config().system_prompt in system.content
-    assert f"{date.today():%d/%m/%Y}" in system.content
-    assert re.search(r"\d{2}/\d{2}/\d{4}, \d{2}:\d{2}\.", system.content)
+    assert spoken_date(datetime.now()) in system.content
+    assert re.search(r"de \d{4}, \d{2}:\d{2}\.", system.content)
     assert re.search(r"Cumprimento certo para esta hora: (bom dia|boa tarde|boa noite)\.$", system.content)
     assert client.tools == []  # sem ferramentas registradas, nenhuma é oferecida
     assert [m.content for m in history] == ["Primeira", "Pois não, Senhor."]
@@ -120,3 +120,15 @@ def test_question_larger_than_context_is_sent_alone():
 )
 def test_greeting_matches_the_hour(hour, greeting):
     assert greeting_for(hour) == greeting
+
+
+@pytest.mark.parametrize(
+    ("moment", "spoken"),
+    [
+        (datetime(2026, 12, 13, 20, 30), "domingo, 13 de dezembro de 2026"),
+        (datetime(2027, 3, 1, 9, 0), "segunda-feira, 1º de março de 2027"),
+        (datetime(2026, 2, 28), "sábado, 28 de fevereiro de 2026"),
+    ],
+)
+def test_date_is_given_in_words(moment, spoken):
+    assert spoken_date(moment) == spoken

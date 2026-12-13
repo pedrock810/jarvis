@@ -23,6 +23,21 @@ WEEKDAYS = (
     "domingo",
 )
 
+MONTHS = (
+    "janeiro",
+    "fevereiro",
+    "março",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
+)
+
 
 class Assistant:
     def __init__(self, config: Config, client: OllamaClient, tools: ToolRegistry | None = None):
@@ -86,8 +101,7 @@ class Assistant:
         system = Message(
             Role.SYSTEM,
             f"{self._config.system_prompt}\n\n"
-            "Data e hora atuais, pelo relógio do computador (use-as quando perguntarem): "
-            f"{WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y}, {now:%H:%M}.\n"
+            f"Data e hora atuais, pelo relógio do computador: {spoken_date(now)}, {now:%H:%M}.\n"
             f"Cumprimento certo para esta hora: {greeting_for(now.hour)}.",
         )
         budget = self._config.context_tokens - self._config.reply_tokens
@@ -100,6 +114,12 @@ class Assistant:
         while self._turns and used > budget:
             used -= sum(map(_estimate_tokens, self._turns.pop(0)))
         return [system, *self.history, question]
+
+
+def spoken_date(moment: datetime) -> str:
+    """A data por extenso, como se fala: "domingo, 13 de dezembro de 2026"."""
+    day = "1º" if moment.day == 1 else str(moment.day)
+    return f"{WEEKDAYS[moment.weekday()]}, {day} de {MONTHS[moment.month - 1]} de {moment.year}"
 
 
 def greeting_for(hour: int) -> str:
