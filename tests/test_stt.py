@@ -164,3 +164,71 @@ def test_hear_reports_microphone_errors(capsys, caplog):
     assert hear(ScriptedSpeechInput(OSError("microfone sumiu"))) is None
     assert "Não consegui ouvir" in capsys.readouterr().err
     assert any(r.exc_info for r in caplog.records)
+
+
+class FakeDownloads:
+    """Simula o download_model do faster-whisper: `cached` diz se o modelo já está no disco."""
+
+    def __init__(self, cached, network_error=None):
+        self.cached = cached
+        self.network_error = network_error
+        self.calls = []
+
+    def __call__(self, model, cache_dir=None, local_files_only=False):
+        self.calls.append("local" if local_files_only else "online")
+        if local_files_only and not self.cached:
+            raise FileNotFoundError(model)
+        if not local_files_only and self.network_error:
+            raise self.network_error
+        return f"{cache_dir}/{model}"
+
+
+@pytest.fixture
+def whisper_setup(monkeypatch):
+    import faster_whisper
+    import faster_whisper.utils
+
+    loaded = []
+    monkeypatch.setattr(faster_whisper, "WhisperModel", lambda path, **options: loaded.append(path) or object())
+
+    def setup(downloads):
+        monkeypatch.setattr(faster_whisper.utils, "download_model", downloads)
+        return loaded
+
+    return setup
+
+
+def test_downloaded_model_loads_without_internet(whisper_setup, tmp_path):
+    downloads = FakeDownloads(cached=True)
+    loaded = whisper_setup(downloads)
+    announced = []
+
+    WhisperTranscriber("small", tmp_path, on_download=announced.append)
+
+    assert downloads.calls == ["local"]
+    assert loaded == [f"{tmp_path / 'whisper'}/small"]  # carregado pela pasta, não pelo nome
+    assert announced == []
+
+
+def test_missing_model_is_announced_and_downloaded_once(whisper_setup, tmp_path):
+    downloads = FakeDownloads(cached=False)
+    whisper_setup(downloads)
+    announced = []
+
+    WhisperTranscriber("small", tmp_path, on_download=announced.append)
+
+    assert downloads.calls == ["local", "online"]
+    assert announced == ["small"]
+
+
+def test_network_failure_while_downloading_is_explained(whisper_setup, tmp_path, monkeypatch, capsys):
+    whisper_setup(FakeDownloads(cached=False, network_error=ConnectionResetError(10054, "conexão derrubada")))
+    monkeypatch.setattr("voice.stt.Microphone", lambda device: object())
+    config = SimpleNamespace(microphone=None, stt_model="small", models_dir=tmp_path, vad_threshold=0.5)
+
+    from voice.stt import start_speech_input
+
+    assert start_speech_input(config) is None
+    out = capsys.readouterr().out
+    assert "Não consegui baixar o modelo de reconhecimento de voz. Verifique a internet." in out
+    assert out.count("Não consegui") == 1

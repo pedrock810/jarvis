@@ -21,6 +21,7 @@ from typing import Protocol
 import numpy as np
 
 from voice.audio import find_device
+from voice.models import ModelDownloadError
 
 log = logging.getLogger(__name__)
 
@@ -201,14 +202,10 @@ class WhisperTranscriber:
         os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
         os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
         from faster_whisper import WhisperModel
-        from faster_whisper.utils import download_model
 
-        root = str(models_dir / "whisper")
-        try:
-            download_model(model, cache_dir=root, local_files_only=True)
-        except Exception:
-            on_download(model)
-        self._model = WhisperModel(model, device="cpu", compute_type="int8", download_root=root)
+        path = _local_model_path(model, models_dir / "whisper", on_download)
+        # Carregado pela pasta: sem isso, o faster-whisper consulta a internet a cada início.
+        self._model = WhisperModel(path, device="cpu", compute_type="int8")
 
     def transcribe(self, audio: np.ndarray) -> str:
         segments, _ = self._model.transcribe(
@@ -221,6 +218,24 @@ class WhisperTranscriber:
         texts = [s.text.strip() for s in segments if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]
         text = " ".join(t for t in texts if t)
         return "" if text.lower().strip(" .!") in _HALLUCINATIONS else text
+
+
+def _local_model_path(model: str, root: Path, on_download: Callable[[str], None]) -> str:
+    """Pasta do modelo do Whisper. Só acessa a internet se ele ainda não foi baixado."""
+    from faster_whisper.utils import download_model
+
+    try:
+        return download_model(model, cache_dir=str(root), local_files_only=True)
+    except Exception:
+        pass  # ainda não baixado
+    on_download(model)
+    try:
+        return download_model(model, cache_dir=str(root))
+    except Exception as error:
+        log.error("Falha ao baixar o modelo do Whisper '%s': %s", model, type(error).__name__)
+        raise ModelDownloadError(
+            "Não consegui baixar o modelo de reconhecimento de voz. Verifique a internet."
+        ) from error
 
 
 class SpeechInput:
@@ -281,6 +296,9 @@ def start_speech_input(config) -> SpeechInput | None:
         microphone = Microphone(config.microphone)
         transcriber = WhisperTranscriber(config.stt_model, config.models_dir, on_download=announce)
         vad = VoiceActivityDetector()
+    except ModelDownloadError as error:
+        print(error)
+        return None
     except KeyboardInterrupt:
         print("\nPreparação da escuta cancelada.")
         return None

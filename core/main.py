@@ -53,7 +53,7 @@ def main() -> int:
     assistant = Assistant(config, client, ToolRegistry([calculator.TOOL]))
     speaker = start_speaker(config) if config.voice_enabled else None
     speaking = speaker is not None
-    speech_input: SpeechInput | None | bool = None  # preparado no primeiro /falar; False se falhou
+    speech_input: SpeechInput | None = None
     print(f"JARVIS pronto ({config.model}). Digite /ajuda para ver os comandos.")
 
     while True:
@@ -80,11 +80,10 @@ def main() -> int:
             case "/ajuda":
                 print(HELP)
             case "/falar":
-                if speech_input is None:
-                    speech_input = start_speech_input(config) or False
-                if speech_input is False:
-                    print("A escuta não está disponível. O motivo está no log.")
-                elif heard := hear(speech_input, speaker):
+                # Preparada no primeiro uso. Se falhar, a mensagem já foi mostrada,
+                # e o próximo /falar tenta de novo (a internet pode ter voltado).
+                speech_input = speech_input or start_speech_input(config)
+                if speech_input and (heard := hear(speech_input, speaker)):
                     reply(assistant, heard, config.log_file, speaker if speaking else None)
             case "/voz":
                 if speaker is None:
