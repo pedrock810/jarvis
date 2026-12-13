@@ -22,6 +22,8 @@ The first time JARVIS starts, it downloads its voice model (about 350 MB) to `da
 .venv\Scripts\python.exe -m core.main
 ```
 
+While you type the first question, JARVIS loads the model onto the GPU in the background, so the first reply doesn't wait for it.
+
 | Command | What it does |
 |---|---|
 | `/ajuda` | Shows the commands |

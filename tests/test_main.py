@@ -71,3 +71,17 @@ def test_interrupted_reply_also_stops_speaking():
     reply(FailingAssistant(KeyboardInterrupt()), "Olá", LOG_FILE, speaker)
 
     assert speaker.events == [("stop",), ("feed", "Um mo"), ("stop",)]
+
+
+def test_warm_up_errors_never_reach_the_user(capsys, caplog):
+    from core.main import warm_up
+
+    class BrokenAssistant:
+        def warm_up(self):
+            raise RuntimeError("falha interna")
+
+    warm_up(BrokenAssistant())
+
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
+    assert any(r.exc_info for r in caplog.records)
