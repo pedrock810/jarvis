@@ -66,6 +66,9 @@ class Config:
     tts_voice: str = "pm_alex"
     tts_speed: float = 1.0
     audio_output: str | None = None
+    microphone: str | None = None
+    stt_model: str = "small"
+    vad_threshold: float = 0.5
     models_dir: Path = BASE_DIR / "data" / "models"
     system_prompt: str = SYSTEM_PROMPT
 
@@ -89,6 +92,9 @@ def load_config() -> Config:
         tts_voice=_read("JARVIS_TTS_VOICE", str, Config.tts_voice),
         tts_speed=_read("JARVIS_TTS_SPEED", _parse_speed, Config.tts_speed),
         audio_output=_read("JARVIS_AUDIO_OUTPUT", str, Config.audio_output),
+        microphone=_read("JARVIS_MICROPHONE", str, Config.microphone),
+        stt_model=_read("JARVIS_STT_MODEL", str, Config.stt_model),
+        vad_threshold=_read("JARVIS_VAD_THRESHOLD", _parse_vad_threshold, Config.vad_threshold),
     )
 
 
@@ -127,3 +133,10 @@ def _parse_speed(value: str) -> float:
     if not 0.5 <= speed <= 2.0:
         raise ValueError(value)
     return speed
+
+
+def _parse_vad_threshold(value: str) -> float:
+    threshold = float(value)
+    if not 0.1 <= threshold <= 0.9:
+        raise ValueError(value)
+    return threshold
