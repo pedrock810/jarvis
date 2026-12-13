@@ -36,6 +36,11 @@ class Assistant:
         """As mensagens da conversa atual, da mais antiga à mais recente."""
         return tuple(message for turn in self._turns for message in turn)
 
+    def warm_up(self) -> bool:
+        """Prepara o modelo com o mesmo início de prompt das perguntas reais. Não mexe no histórico."""
+        messages = self._build_messages(Message(Role.USER, "Olá."))
+        return self._client.warm_up(messages, self._tools.schemas() if self._tools else ())
+
     def ask(self, text: str) -> Iterator[str]:
         """Envia uma mensagem e devolve a resposta em partes, conforme é gerada.
 

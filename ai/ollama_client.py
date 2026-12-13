@@ -44,6 +44,34 @@ class OllamaClient:
             self._client.show(self._config.model)
         log.info("Ollama pronto em %s com o modelo %s", self._config.ollama_host, self._config.model)
 
+    def warm_up(self, messages: Sequence[Message], tools: Sequence[dict[str, Any]] = ()) -> bool:
+        """Carrega o modelo na placa de vídeo e processa o início do prompt, sem responder de verdade.
+
+        Logo depois de ligar o PC, a primeira resposta pode levar cerca de um minuto. Feito em
+        segundo plano enquanto o usuário digita, o aquecimento tira essa espera da primeira
+        pergunta. Usa o mesmo contexto e as mesmas ferramentas das perguntas reais, para o
+        Ollama reaproveitar o que já processou. Nunca lança erro: só registra no log.
+        """
+        started = time.monotonic()
+        try:
+            with self._friendly_errors("preparação"):
+                self._client.chat(
+                    model=self._config.model,
+                    messages=[message.to_ollama() for message in messages],
+                    tools=list(tools) or None,
+                    stream=False,
+                    think=self._config.think,
+                    options={
+                        "num_ctx": self._config.context_tokens,
+                        "num_predict": 1,
+                        "temperature": self._config.temperature,
+                    },
+                )
+        except OllamaError:
+            return False  # o motivo já foi para o log
+        log.info("Modelo aquecido em %.1f s", time.monotonic() - started)
+        return True
+
     def chat(
         self, messages: Sequence[Message], tools: Sequence[dict[str, Any]] = ()
     ) -> Iterator[str | ToolCall]:

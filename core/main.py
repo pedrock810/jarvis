@@ -2,6 +2,7 @@
 
 import logging
 import sys
+import threading
 from pathlib import Path
 
 from actions import calculator
@@ -51,6 +52,8 @@ def main() -> int:
         return 1
 
     assistant = Assistant(config, client, ToolRegistry([calculator.TOOL]))
+    # Aquece o modelo enquanto a voz carrega e o usuário digita a primeira pergunta.
+    threading.Thread(target=warm_up, args=(assistant,), name="aquecimento", daemon=True).start()
     speaker = start_speaker(config) if config.voice_enabled else None
     speaking = speaker is not None
     speech_input: SpeechInput | None = None
@@ -130,6 +133,13 @@ def reply(assistant: Assistant, text: str, log_file: Path, speaker: Speaker | No
         print(f"\n{_unexpected_error_message(log_file)}", file=sys.stderr)
     if speaker:
         speaker.stop()
+
+
+def warm_up(assistant: Assistant) -> None:
+    try:
+        assistant.warm_up()
+    except Exception:
+        log.exception("Erro inesperado ao aquecer o modelo")
 
 
 def hear(speech_input: SpeechInput, speaker: Speaker | None = None) -> str | None:

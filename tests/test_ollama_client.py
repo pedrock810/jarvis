@@ -136,3 +136,29 @@ def test_server_error(caplog):
 def test_invalid_host():
     with pytest.raises(OllamaError, match="Endereço do Ollama inválido"):
         OllamaClient(Config(ollama_host="http://127.0.0.1:abc"))
+
+
+def test_warm_up_uses_the_real_context_and_tools_but_generates_one_token(caplog):
+    caplog.set_level(logging.INFO)
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json=chunk("Ol", done=True))
+
+    tools = [{"type": "function", "function": {"name": "calculate", "parameters": {}}}]
+    assert client_for(handler, context_tokens=8192).warm_up(QUESTION, tools) is True
+
+    assert sent["options"]["num_ctx"] == 8192
+    assert sent["options"]["num_predict"] == 1
+    assert sent["stream"] is False
+    assert [t["function"]["name"] for t in sent["tools"]] == ["calculate"]
+    assert "Modelo aquecido" in caplog.text
+    assert "segredo" not in caplog.text
+
+
+def test_failed_warm_up_is_only_logged(caplog):
+    client = client_for(raising(httpx.ConnectError("connection refused")))
+
+    assert client.warm_up(QUESTION) is False
+    assert "Sem conexão com o Ollama na preparação" in caplog.text

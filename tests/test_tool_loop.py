@@ -169,3 +169,20 @@ def test_tool_messages_convert_to_ollama_format():
         "tool_calls": [{"function": {"name": "add", "arguments": {"a": 1, "b": 2}}}],
     }
     assert result.to_ollama() == {"role": "tool", "content": "3", "tool_name": "add"}
+
+
+def test_warm_up_sends_the_same_prompt_start_without_touching_history():
+    class WarmingClient(ScriptedClient):
+        def warm_up(self, messages, tools=()):
+            self.warmed = (list(messages), list(tools))
+            return True
+
+    client = WarmingClient()
+    assistant = Assistant(Config(), client, TOOLS)
+
+    assert assistant.warm_up() is True
+
+    messages, tools = client.warmed
+    assert messages[0].role is Role.SYSTEM and messages[0].content.startswith(Config().system_prompt)
+    assert tools == TOOLS.schemas()
+    assert assistant.history == ()
