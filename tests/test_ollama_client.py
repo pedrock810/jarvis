@@ -61,7 +61,7 @@ def test_reply_cut_at_the_size_limit_is_flagged(caplog):
     parts = list(client.chat(QUESTION))
 
     assert parts == ["Uma resposta muito", TRUNCATED_NOTICE]
-    assert "Resposta cortada no limite de 1024 tokens" in caplog.text
+    assert "Resposta cortada no limite de 2048 tokens" in caplog.text
 
 
 def test_sends_model_options_and_messages():

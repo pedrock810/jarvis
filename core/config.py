@@ -62,7 +62,7 @@ class ConfigError(Exception):
 class Config:
     ollama_host: str = "http://127.0.0.1:11434"
     model: str = "qwen3:8b"
-    context_tokens: int = 4096
+    context_tokens: int = 8192
     temperature: float = 0.4
     think: bool = False
     timeout_seconds: float = 120.0
