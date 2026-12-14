@@ -5,7 +5,7 @@ import sys
 import threading
 from pathlib import Path
 
-from actions import calculator
+from actions import calculator, dates
 from ai.ollama_client import OllamaClient, OllamaError
 from core.assistant import Assistant
 from core.config import ConfigError, load_config
@@ -51,7 +51,7 @@ def main() -> int:
         print(_unexpected_error_message(config.log_file), file=sys.stderr)
         return 1
 
-    assistant = Assistant(config, client, ToolRegistry([calculator.TOOL]))
+    assistant = Assistant(config, client, ToolRegistry([calculator.TOOL, *dates.TOOLS]))
     # Aquece o modelo enquanto a voz carrega e o usuário digita a primeira pergunta.
     threading.Thread(target=warm_up, args=(assistant,), name="aquecimento", daemon=True).start()
     speaker = start_speaker(config) if config.voice_enabled else None

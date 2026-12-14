@@ -17,6 +17,7 @@ from typing import Protocol
 
 import numpy as np
 
+from core.dates import MONTHS
 from voice.audio import find_device
 
 log = logging.getLogger(__name__)
@@ -266,11 +267,6 @@ def clean_for_speech(text: str) -> str:
     return text if re.search(r"\w", text) else ""
 
 
-_MONTHS = (
-    "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro"
-).split()
-
-
 def _spoken_formats(text: str) -> str:
     """Escreve horas, datas e valores em reais do jeito que se falam, para a voz não errar."""
 
@@ -286,7 +282,7 @@ def _spoken_formats(text: str) -> str:
         day, month = int(day), int(month)
         if not (1 <= day <= 31 and 1 <= month <= 12):
             return match.group(0)
-        spoken = f"{'primeiro' if day == 1 else day} de {_MONTHS[month - 1]}"
+        spoken = f"{'primeiro' if day == 1 else day} de {MONTHS[month - 1]}"
         return f"{spoken} de {year}" if year else spoken
 
     def time(match: re.Match) -> str:

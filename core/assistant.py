@@ -2,41 +2,17 @@
 
 import json
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ai.ollama_client import OllamaClient
 from core.config import Config
+from core.dates import movable_feasts, spoken_date
 from core.messages import Message, Role, ToolCall, Turn
 from core.tools import ToolRegistry
 
 # Quantas vezes o modelo é chamado numa mesma pergunta. Na última, ele não recebe
 # ferramentas e precisa responder com o que já tem.
 MAX_MODEL_ROUNDS = 3
-
-WEEKDAYS = (
-    "segunda-feira",
-    "terça-feira",
-    "quarta-feira",
-    "quinta-feira",
-    "sexta-feira",
-    "sábado",
-    "domingo",
-)
-
-MONTHS = (
-    "janeiro",
-    "fevereiro",
-    "março",
-    "abril",
-    "maio",
-    "junho",
-    "julho",
-    "agosto",
-    "setembro",
-    "outubro",
-    "novembro",
-    "dezembro",
-)
 
 
 class Assistant:
@@ -101,7 +77,9 @@ class Assistant:
         system = Message(
             Role.SYSTEM,
             f"{self._config.system_prompt}\n\n"
-            f"Data e hora atuais, pelo relógio do computador: {spoken_date(now)}, {now:%H:%M}.\n"
+            f"Data e hora atuais, pelo relógio do computador: {spoken_date(now)}, {now:%H:%M}. "
+            f"Amanhã: {spoken_date(now + timedelta(days=1))}. Ontem: {spoken_date(now - timedelta(days=1))}.\n"
+            f"{movable_feasts(now.date())}\n"
             f"Cumprimento certo para esta hora: {greeting_for(now.hour)}.",
         )
         budget = self._config.context_tokens - self._config.reply_tokens
@@ -114,12 +92,6 @@ class Assistant:
         while self._turns and used > budget:
             used -= sum(map(_estimate_tokens, self._turns.pop(0)))
         return [system, *self.history, question]
-
-
-def spoken_date(moment: datetime) -> str:
-    """A data por extenso, como se fala: "domingo, 13 de dezembro de 2026"."""
-    day = "1º" if moment.day == 1 else str(moment.day)
-    return f"{WEEKDAYS[moment.weekday()]}, {day} de {MONTHS[moment.month - 1]} de {moment.year}"
 
 
 def greeting_for(hour: int) -> str:
