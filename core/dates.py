@@ -49,9 +49,43 @@ def easter(year: int) -> date:
     return date(year, month, day + 1)
 
 
+EASTER = "Páscoa (domingo, não é feriado)"
 
-def movable_feasts(today: date) -> str:
-    """Próximo Carnaval e próxima Páscoa: datas que mudam todo ano e o modelo costuma chutar."""
+
+def holidays(year: int) -> list[tuple[date, str]]:
+    """Feriados nacionais do ano, com Carnaval e Corpus Christi (pontos facultativos) e a Páscoa."""
+    sunday = easter(year)
+    days = [
+        (date(year, 1, 1), "Confraternização Universal"),
+        (sunday - timedelta(days=48), "Carnaval, segunda-feira (ponto facultativo)"),
+        (sunday - timedelta(days=47), "Carnaval, terça-feira (ponto facultativo)"),
+        (sunday - timedelta(days=2), "Sexta-feira Santa (Paixão de Cristo)"),
+        (sunday, EASTER),
+        (date(year, 4, 21), "Tiradentes"),
+        (date(year, 5, 1), "Dia do Trabalho"),
+        (sunday + timedelta(days=60), "Corpus Christi (ponto facultativo)"),
+        (date(year, 9, 7), "Independência do Brasil"),
+        (date(year, 10, 12), "Nossa Senhora Aparecida"),
+        (date(year, 11, 2), "Finados"),
+        (date(year, 11, 15), "Proclamação da República"),
+        (date(year, 12, 25), "Natal"),
+    ]
+    if year >= 2024:  # feriado nacional desde a Lei 14.759/2023
+        days.append((date(year, 11, 20), "Dia Nacional de Zumbi e da Consciência Negra"))
+    return sorted(days)
+
+
+def next_holiday(today: date) -> tuple[date, str]:
+    """O próximo feriado depois de hoje, olhando este ano e o seguinte; a Páscoa não conta."""
+    upcoming = [(day, name) for day, name in holidays(today.year) + holidays(today.year + 1) if day > today and name != EASTER]
+    return upcoming[0]
+
+
+def calendar_notes(today: date) -> str:
+    """Próximos Carnaval e Páscoa, para o prompt: datas que mudam todo ano e o modelo costuma chutar.
+
+    O próximo feriado fica de fora: com ele aqui, o modelo passava a contar de cabeça as semanas
+    até o Carnaval em vez de usar a ferramenta."""
 
     def next_one(offset: int) -> date:
         day = easter(today.year) + timedelta(days=offset)

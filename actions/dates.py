@@ -7,7 +7,7 @@ em português, pronto para ser dito.
 
 from datetime import date, datetime, timedelta
 
-from core.dates import easter, spoken_date
+from core.dates import holidays, next_holiday, spoken_date
 from core.tools import Tool, ToolError
 
 MIN_YEAR, MAX_YEAR = 1900, 2200
@@ -79,45 +79,14 @@ def brazil_holidays(year: int) -> str:
 
     today = _now().date()
     lines = [f"Feriados nacionais de {year} (hoje é {spoken_date(today)}):"]
-    lines += [f"- {spoken_date(day)}: {name}{_holiday_distance(day, today)}" for day, name in _holiday_list(year)]
+    lines += [f"- {spoken_date(day)}: {name}{_holiday_distance(day, today)}" for day, name in holidays(year)]
     # O próximo é contado a partir de hoje, seja qual for o ano pedido: em dezembro, o modelo
     # costuma pedir o ano seguinte e pularia o Natal.
-    upcoming = [
-        (day, name)
-        for day, name in _holiday_list(today.year) + _holiday_list(today.year + 1)
-        if day > today and name != EASTER
-    ]
-    if upcoming:
-        day, name = upcoming[0]
-        days = (day - today).days
-        lines.append(f"Próximo a partir de hoje: {name}, {spoken_date(day)}, em {days} {_plural(days, 'dia', 'dias')}.")
+    day, name = next_holiday(today)
+    days = (day - today).days
+    lines.append(f"Próximo a partir de hoje: {name}, {spoken_date(day)}, em {days} {_plural(days, 'dia', 'dias')}.")
     lines.append("Feriados estaduais e municipais não estão nesta lista.")
     return "\n".join(lines)
-
-
-EASTER = "Páscoa (domingo, não é feriado)"
-
-
-def _holiday_list(year: int) -> list[tuple[date, str]]:
-    sunday = easter(year)
-    holidays = [
-        (date(year, 1, 1), "Confraternização Universal"),
-        (sunday - timedelta(days=48), "Carnaval, segunda-feira (ponto facultativo)"),
-        (sunday - timedelta(days=47), "Carnaval, terça-feira (ponto facultativo)"),
-        (sunday - timedelta(days=2), "Sexta-feira Santa (Paixão de Cristo)"),
-        (sunday, EASTER),
-        (date(year, 4, 21), "Tiradentes"),
-        (date(year, 5, 1), "Dia do Trabalho"),
-        (sunday + timedelta(days=60), "Corpus Christi (ponto facultativo)"),
-        (date(year, 9, 7), "Independência do Brasil"),
-        (date(year, 10, 12), "Nossa Senhora Aparecida"),
-        (date(year, 11, 2), "Finados"),
-        (date(year, 11, 15), "Proclamação da República"),
-        (date(year, 12, 25), "Natal"),
-    ]
-    if year >= 2024:  # feriado nacional desde a Lei 14.759/2023
-        holidays.append((date(year, 11, 20), "Dia Nacional de Zumbi e da Consciência Negra"))
-    return sorted(holidays)
 
 
 def _holiday_distance(day: date, today: date) -> str:
