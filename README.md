@@ -2,7 +2,7 @@
 
 A personal AI assistant that runs entirely on your own computer. It needs no external APIs or paid services.
 
-JARVIS speaks Brazilian Portuguese. For now it chats in the terminal, listens through the microphone, reads its replies aloud with a local voice, and remembers what was said during the conversation. Closing it forgets the conversation. It knows the current date and time, and uses a built-in calculator for exact arithmetic.
+JARVIS speaks Brazilian Portuguese. For now it chats in the terminal, listens through the microphone, reads its replies aloud with a local voice, and remembers what was said during the conversation. Closing it forgets the conversation. It knows the current date and time, and uses built-in tools for exact arithmetic and calendar questions: weekdays, days until a date, adding days or hours, and Brazilian national holidays (including Carnival and Easter).
 
 ## Installation
 
@@ -73,7 +73,7 @@ The same tests run on GitHub for every pull request. A pull request can only be 
 | Folder | Contents |
 |---|---|
 | `core/` | Entry point, assistant, messages, tool registry and configuration |
-| `actions/` | Tools JARVIS can use (for now, the calculator) |
+| `actions/` | Tools JARVIS can use: the calculator and the calendar tools |
 | `ai/` | Communication with Ollama |
 | `voice/` | Speech and listening: voice engine, playback, microphone, speech recognition and model downloads |
 | `data/` | Local data, kept out of Git |

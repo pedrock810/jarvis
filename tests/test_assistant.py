@@ -1,10 +1,11 @@
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
 from ai.ollama_client import OllamaError
-from core.assistant import Assistant, _estimate_tokens, greeting_for, spoken_date
+from core.assistant import Assistant, _estimate_tokens, greeting_for
+from core.dates import spoken_date
 from core.config import Config
 from core.messages import Message, Role
 
@@ -54,6 +55,8 @@ def test_model_receives_system_prompt_with_date_history_and_question():
     assert system.role is Role.SYSTEM
     assert Config().system_prompt in system.content
     assert spoken_date(datetime.now()) in system.content
+    assert f"Amanhã: {spoken_date(datetime.now() + timedelta(days=1))}." in system.content
+    assert f"Ontem: {spoken_date(datetime.now() - timedelta(days=1))}." in system.content
     assert re.search(r"de \d{4}, \d{2}:\d{2}\.", system.content)
     assert re.search(r"Cumprimento certo para esta hora: (bom dia|boa tarde|boa noite)\.$", system.content)
     assert client.tools == []  # sem ferramentas registradas, nenhuma é oferecida
