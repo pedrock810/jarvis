@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from ai.ollama_client import OllamaError
-from core.assistant import Assistant, _estimate_tokens, greeting_for
+from core.assistant import Assistant, _estimate_tokens, greeting_for, is_greeting
 from core.dates import spoken_date
 from core.config import Config
 from core.messages import Message, Role
@@ -58,7 +58,7 @@ def test_model_receives_system_prompt_with_date_history_and_question():
     assert f"Amanhã: {spoken_date(datetime.now() + timedelta(days=1))}." in system.content
     assert f"Ontem: {spoken_date(datetime.now() - timedelta(days=1))}." in system.content
     assert re.search(r"de \d{4}, \d{2}:\d{2}\.", system.content)
-    assert re.search(r"Cumprimento certo para esta hora: (bom dia|boa tarde|boa noite)\.$", system.content)
+    assert "Cumprimento" not in system.content  # "Segunda" não é um cumprimento
     assert client.tools == []  # sem ferramentas registradas, nenhuma é oferecida
     assert [m.content for m in history] == ["Primeira", "Pois não, Senhor."]
     assert (question.role, question.content) == (Role.USER, "Segunda")
@@ -135,3 +135,31 @@ def test_greeting_matches_the_hour(hour, greeting):
 )
 def test_date_is_given_in_words(moment, spoken):
     assert spoken_date(moment) == spoken
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Boa noite, JARVIS", "Oi", "JARVIS, bom dia!", "Olá, tudo bem?", "e aí, jarvis", "Ai JARVIS, boa tarde", "  Bom dia."],
+)
+def test_recognizes_greetings(text):
+    assert is_greeting(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Que horas são?", "Boa pergunta, mas e o resto?", "Oito vezes sete?", "JARVIS, que dia é hoje?", "Olhe isto", "Diga oi"],
+)
+def test_ignores_messages_that_are_not_greetings(text):
+    assert not is_greeting(text)
+
+
+def test_greeting_for_the_hour_is_given_only_when_the_user_greets():
+    assistant, client = make_assistant()
+
+    "".join(assistant.ask("Boa noite, JARVIS"))
+    greeted = client.received[0].content
+    "".join(assistant.ask("Que horas são?"))
+    asked = client.received[0].content
+
+    assert re.search(r"\nCumprimento certo para esta hora: (bom dia|boa tarde|boa noite)\.$", greeted)
+    assert "Cumprimento" not in asked

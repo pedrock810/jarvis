@@ -1,18 +1,27 @@
 """O assistente: personalidade, contexto da conversa e uso de ferramentas."""
 
 import json
+import re
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 
 from ai.ollama_client import OllamaClient
 from core.config import Config
-from core.dates import movable_feasts, spoken_date
+from core.dates import calendar_notes, spoken_date
 from core.messages import Message, Role, ToolCall, Turn
 from core.tools import ToolRegistry
 
 # Quantas vezes o modelo é chamado numa mesma pergunta. Na última, ele não recebe
 # ferramentas e precisa responder com o que já tem.
 MAX_MODEL_ROUNDS = 3
+
+# Cumprimento no começo da mensagem, com ou sem "JARVIS" antes: "Boa noite", "JARVIS, oi!".
+_GREETING = re.compile(
+    r"^\W*(?:(?:ai|aí|ei|hey|ok)\W+)?(?:jarvis\W+)?"
+    r"(?:bom dia|boa tarde|boa noite|boa madrugada|olá|ola|oi|oie|e aí|e ai|opa|saudações|salve|alô|alo)"
+    r"(?!\w)",
+    re.IGNORECASE,
+)
 
 
 class Assistant:
@@ -77,10 +86,12 @@ class Assistant:
         system = Message(
             Role.SYSTEM,
             f"{self._config.system_prompt}\n\n"
+            f"{calendar_notes(now.date())}\n"
             f"Data e hora atuais, pelo relógio do computador: {spoken_date(now)}, {now:%H:%M}. "
-            f"Amanhã: {spoken_date(now + timedelta(days=1))}. Ontem: {spoken_date(now - timedelta(days=1))}.\n"
-            f"{movable_feasts(now.date())}\n"
-            f"Cumprimento certo para esta hora: {greeting_for(now.hour)}.",
+            f"Amanhã: {spoken_date(now + timedelta(days=1))}. Ontem: {spoken_date(now - timedelta(days=1))}."
+            # Só quando o usuário cumprimenta: sempre presente, a linha puxava um "Boa noite"
+            # para perguntas como "Que horas são?" (#28).
+            + (f"\nCumprimento certo para esta hora: {greeting_for(now.hour)}." if is_greeting(question.content) else ""),
         )
         budget = self._config.context_tokens - self._config.reply_tokens
         budget -= _estimate_tokens(system) + _estimate_tokens(question)
@@ -92,6 +103,10 @@ class Assistant:
         while self._turns and used > budget:
             used -= sum(map(_estimate_tokens, self._turns.pop(0)))
         return [system, *self.history, question]
+
+
+def is_greeting(text: str) -> bool:
+    return _GREETING.match(text) is not None
 
 
 def greeting_for(hour: int) -> str:

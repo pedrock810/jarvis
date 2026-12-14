@@ -5,7 +5,7 @@ from datetime import date, datetime
 import pytest
 
 from actions import dates
-from core.dates import easter, movable_feasts, spoken_date
+from core.dates import calendar_notes, easter, next_holiday, spoken_date
 from core.messages import ToolCall
 from core.tools import ToolError, ToolRegistry
 
@@ -138,13 +138,18 @@ def test_each_upcoming_holiday_says_how_far_it_is():
     assert "(daqui a" not in dates.brazil_holidays(2026).split("dezembro de 2026: Natal")[0].split("novembro de 2026: Dia")[0]
 
 
-def test_movable_feasts_point_to_the_next_ones():
-    assert movable_feasts(date(2026, 12, 14)) == (
+def test_calendar_notes_point_to_the_next_ones():
+    assert calendar_notes(date(2026, 12, 14)) == (
         "Próximo Carnaval: de segunda-feira, 8 de fevereiro de 2027 a terça-feira, 9 de fevereiro de 2027. "
         "Próxima Páscoa: domingo, 28 de março de 2027."
     )
-    assert "16 de fevereiro de 2027" not in movable_feasts(date(2026, 2, 1))
-    assert "Próxima Páscoa: domingo, 5 de abril de 2026." in movable_feasts(date(2026, 2, 1))
+    assert "16 de fevereiro de 2027" not in calendar_notes(date(2026, 2, 1))
+    assert "Próxima Páscoa: domingo, 5 de abril de 2026." in calendar_notes(date(2026, 2, 1))
+
+
+def test_next_holiday_crosses_the_year_and_skips_easter():
+    assert next_holiday(date(2026, 12, 25)) == (date(2027, 1, 1), "Confraternização Universal")
+    assert next_holiday(date(2027, 3, 27))[0] == date(2027, 4, 21)
 
 
 def test_easter_is_listed_but_never_the_next_holiday(monkeypatch):
