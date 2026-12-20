@@ -142,7 +142,7 @@ def test_no_extra_separator_when_text_already_ends_with_a_line_break():
     assert reply == "Vamos à conta:\n\nDeu 2."
 
 
-def test_interrupted_tool_exchange_stays_out_of_history():
+def test_interrupted_tool_exchange_keeps_only_the_question_and_what_was_said():
     client = ScriptedClient([ToolCall("add", {"a": 1, "b": 1})], ["Deu ", "2."])
     assistant = Assistant(Config(), client, TOOLS)
 
@@ -150,7 +150,9 @@ def test_interrupted_tool_exchange_stays_out_of_history():
     next(reply)
     reply.close()
 
-    assert assistant.history == ()
+    # Sem o pedido e o resultado da ferramenta: uma troca pela metade confundiria o modelo.
+    assert [m.content for m in assistant.history] == ["pergunta", "Deu"]
+    assert not any(m.tool_calls for m in assistant.history)
 
 
 def test_malformed_arguments_are_treated_as_missing():

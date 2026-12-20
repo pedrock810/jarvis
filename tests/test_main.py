@@ -65,6 +65,17 @@ def test_reply_is_spoken_while_it_is_written(capsys):
     assert "Boa tarde, Senhor." in capsys.readouterr().out
 
 
+def test_cancelled_reply_stops_writing_and_speaking(capsys):
+    speaker = RecordingSpeaker()
+    answers = iter([False, True])
+
+    reply(ScriptedAssistant(), "Olá", LOG_FILE, speaker, cancelled=lambda: next(answers))
+
+    assert speaker.events == [("stop",), ("feed", "Boa tarde, ")]
+    out = capsys.readouterr().out
+    assert "Senhor." not in out and "(resposta interrompida)" in out
+
+
 def test_interrupted_reply_also_stops_speaking():
     speaker = RecordingSpeaker()
 

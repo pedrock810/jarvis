@@ -30,6 +30,7 @@ class Assistant:
         self._client = client
         self._tools = tools or ToolRegistry()
         self._turns: list[Turn] = []
+        self._last_reply: str | None = None
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -45,8 +46,33 @@ class Assistant:
         """Envia uma mensagem e devolve a resposta em partes, conforme é gerada.
 
         Se o modelo pedir ferramentas, o JARVIS as executa e devolve os resultados ao
-        modelo, que continua a resposta. A troca inteira só entra no histórico quando termina.
+        modelo, que continua a resposta. A troca só entra no histórico quando termina. Se for
+        interrompida, entra a parte que já tinha sido escrita, para a conversa poder continuar;
+        se falhar, não entra nada.
         """
+        self._last_reply = None
+        said: list[str] = []
+        try:
+            for part in self._ask(text):
+                said.append(part)
+                yield part
+        except (GeneratorExit, KeyboardInterrupt):
+            if "".join(said).strip():
+                self._turns.append((Message(Role.USER, text), Message(Role.ASSISTANT, "".join(said).strip())))
+                self._last_reply = "".join(said)
+            raise
+        self._last_reply = "".join(said)
+
+    def cut_last_reply(self, length: int) -> None:
+        """Deixa no histórico só o começo da última resposta: o que o usuário chegou a ouvir."""
+        if self._last_reply is None or length >= len(self._last_reply.rstrip()):
+            return
+        question = self._turns.pop()[0]
+        if heard := self._last_reply[:length].strip():
+            self._turns.append((question, Message(Role.ASSISTANT, heard)))
+        self._last_reply = None
+
+    def _ask(self, text: str) -> Iterator[str]:
         question = Message(Role.USER, text)
         messages = self._build_messages(question)
         exchange: list[Message] = [question]
@@ -80,6 +106,7 @@ class Assistant:
 
     def reset(self) -> None:
         self._turns.clear()
+        self._last_reply = None
 
     def _build_messages(self, question: Message) -> list[Message]:
         now = datetime.now()

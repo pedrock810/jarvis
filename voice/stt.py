@@ -31,6 +31,9 @@ SAMPLE_RATE = 16_000
 FRAME_SAMPLES = 512  # 32 ms, o tamanho de quadro do Silero VAD
 FRAME_MS = FRAME_SAMPLES * 1000 // SAMPLE_RATE
 
+# Meio segundo de fala já basta para reconhecer o nome.
+EARLY_FRAMES = 500 // FRAME_MS
+
 # Exemplos de conversa: ajudam o Whisper no nome e nas falas rápidas ou baixas. As frases sem o
 # nome são tão importantes quanto as outras: sem elas, "já vi isso" e "já vou" viravam "Jarvis".
 CONTEXT = (
@@ -128,6 +131,11 @@ class UtteranceSegmenter:
         self._frames: list[np.ndarray] = []
         self._speech = 0
         self._silent = 0
+        self.length = 0  # quadros desde o início da fala, sem contar o áudio de antes
+
+    def so_far(self) -> np.ndarray:
+        """O áudio da fala em andamento."""
+        return np.concatenate(self._frames)
 
     @property
     def active(self) -> bool:
@@ -140,12 +148,13 @@ class UtteranceSegmenter:
             if probability >= self.threshold:
                 self._frames = [*self._preroll, frame]
                 self._preroll.clear()
-                self._speech, self._silent = 1, 0
+                self._speech, self._silent, self.length = 1, 0, 1
             else:
                 self._preroll.append(frame)
             return None
 
         self._frames.append(frame)
+        self.length += 1
         if probability >= self._release:
             self._silent = 0
             if probability >= self.threshold:
@@ -335,6 +344,8 @@ class Heard:
     clear: bool
     audio_seconds: float
     transcription_seconds: float
+    started_at: float = 0.0  # em time.monotonic(), quando a pessoa começou a falar
+    partial: bool = False  # True se é só o começo de uma fala que ainda não terminou
 
     def log(self) -> None:
         log.info(
@@ -379,32 +390,41 @@ class SpeechInput:
         return ""
 
     def utterances(
-        self, timeout: float | None = None, on_ready: Callable[[], None] = lambda: None
+        self,
+        timeout: float | None = None,
+        on_ready: Callable[[], None] = lambda: None,
+        early: Callable[[], bool] = lambda: False,
     ) -> Iterator[Heard]:
         """Transcreve uma fala após a outra, com o microfone aberto.
 
         Termina depois de `timeout` segundos sem ninguém falando (None espera para sempre).
         O que for dito durante uma transcrição fica na fila do microfone e não se perde.
+        Enquanto `early` disser sim, o começo de cada fala também é entregue antes, sozinho.
         """
         with self._lock, self._microphone as microphone:
             if hasattr(self._vad, "reset"):
                 self._vad.reset()
             segmenter = UtteranceSegmenter(self._threshold)
-            waited = 0.0
+            waited = started_at = 0.0
             on_ready()
             for frame in microphone.frames():
                 utterance = segmenter.push(frame, self._vad(frame))
+                if segmenter.active and segmenter.length == 1:
+                    started_at = time.monotonic()
                 if utterance is not None:
-                    yield self._transcribe(utterance)
+                    yield self._transcribe(utterance, started_at)
+                elif segmenter.active and segmenter.length == EARLY_FRAMES and early():
+                    yield self._transcribe(segmenter.so_far(), started_at, partial=True)
                 elif not segmenter.active and timeout is not None:
                     waited += FRAME_MS / 1000
                     if waited >= timeout:
                         return
 
-    def _transcribe(self, audio: np.ndarray) -> Heard:
+    def _transcribe(self, audio: np.ndarray, started_at: float, partial: bool = False) -> Heard:
         started = time.monotonic()
         result = self._transcriber.transcribe(audio)
-        return Heard(result.text, result.clear, len(audio) / SAMPLE_RATE, time.monotonic() - started)
+        seconds = time.monotonic() - started
+        return Heard(result.text, result.clear, len(audio) / SAMPLE_RATE, seconds, started_at, partial)
 
 
 def start_speech_input(config) -> SpeechInput | None:

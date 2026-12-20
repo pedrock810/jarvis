@@ -76,16 +76,6 @@ def test_failed_reply_stays_out_of_history():
     assert assistant.history == ()
 
 
-def test_interrupted_reply_stays_out_of_history():
-    assistant, _ = make_assistant()
-
-    reply = assistant.ask("Olá")
-    next(reply)
-    reply.close()  # o que acontece quando o usuário aperta Ctrl+C
-
-    assert assistant.history == ()
-
-
 def test_reset_forgets_the_conversation():
     assistant, client = make_assistant()
     "".join(assistant.ask("Meu cachorro se chama Feijão"))
@@ -166,3 +156,51 @@ def test_greeting_for_the_hour_is_given_only_when_the_user_greets():
 
     assert re.search(r"\nCumprimento certo para esta hora: (bom dia|boa tarde|boa noite)\.$", greeted)
     assert "Cumprimento" not in asked
+
+
+def test_interrupted_reply_keeps_what_was_already_said():
+    assistant, _ = make_assistant()
+    parts = assistant.ask("Conte uma história")
+
+    assert next(parts) == "Pois "
+    parts.close()
+
+    assert [(m.role, m.content) for m in assistant.history] == [
+        (Role.USER, "Conte uma história"),
+        (Role.ASSISTANT, "Pois"),
+    ]
+
+
+def test_reply_interrupted_before_the_first_word_is_forgotten():
+    assistant, _ = make_assistant(reply="     Pois não")
+    parts = assistant.ask("Conte uma história")
+
+    next(parts)
+    parts.close()
+
+    assert assistant.history == ()
+
+
+def test_history_is_cut_to_what_the_user_heard():
+    assistant, _ = make_assistant(reply="Uma frase. Outra frase.")
+
+    for length, kept in ((11, "Uma frase."), (23, "Uma frase. Outra frase."), (500, "Uma frase. Outra frase.")):
+        assistant.reset()
+        "".join(assistant.ask("Conte"))
+        assistant.cut_last_reply(length)
+        assert [m.content for m in assistant.history] == ["Conte", kept]
+
+    assistant.cut_last_reply(0)  # nada chegou a ser falado
+    assert assistant.history == ()
+
+
+def test_cutting_after_a_failed_reply_leaves_the_older_turns_alone():
+    assistant, client = make_assistant()
+    "".join(assistant.ask("Primeira"))
+    client.fail_after_first_part = True
+    with pytest.raises(OllamaError):
+        "".join(assistant.ask("Segunda"))
+
+    assistant.cut_last_reply(0)
+
+    assert [m.content for m in assistant.history] == ["Primeira", "Pois não, Senhor."]

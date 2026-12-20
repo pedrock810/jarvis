@@ -61,7 +61,11 @@ The microphone stays open, and JARVIS answers only what starts with his name: "J
 
 When he is called but can't make out the rest, he says "Não entendi, Senhor. Pode repetir?" instead of guessing, and what he misheard stays out of the conversation.
 
-Anything else is transcribed on the computer and dropped at once: it is not shown, not sent to the model and not logged. While he answers, what the microphone picks up is discarded. `Ctrl+C` stops a reply, or ends JARVIS while he is listening.
+To interrupt him, say "JARVIS" while he answers: he goes quiet in about 2 seconds. "JARVIS, pare" only silences him, and "JARVIS, que horas são?" is answered right away. He remembers how far he got, so "JARVIS, continue" picks up from there.
+
+Anything else is transcribed on the computer and dropped at once: it is not shown, not sent to the model and not logged. `Ctrl+C` also stops a reply, or ends JARVIS while he is only listening.
+
+Use a headset. With loudspeakers the microphone also hears JARVIS, and interrupting him won't work well.
 
 Names that sound alike, such as "Charles" or "Travis", can wake him.
 
