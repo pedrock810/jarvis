@@ -59,9 +59,11 @@ Audio and transcripts never leave the computer, and they are never logged or sto
 
 The microphone stays open, and JARVIS answers only what starts with his name: "JARVIS, que horas são?", or "Ai, JARVIS, ...". Say just "JARVIS" and he answers "Pois não, Senhor?", then takes your next sentence, for up to 8 seconds.
 
-Anything else is transcribed on the computer and dropped at once: it is not shown, not sent to the model and not logged. He doesn't listen while he answers. `Ctrl+C` stops a reply, or ends JARVIS while he is listening.
+When he is called but can't make out the rest, he says "Não entendi, Senhor. Pode repetir?" instead of guessing, and what he misheard stays out of the conversation.
 
-Names that sound alike, such as "Charles", can wake him.
+Anything else is transcribed on the computer and dropped at once: it is not shown, not sent to the model and not logged. While he answers, what the microphone picks up is discarded. `Ctrl+C` stops a reply, or ends JARVIS while he is listening.
+
+Names that sound alike, such as "Charles" or "Travis", can wake him.
 
 ### Other devices
 

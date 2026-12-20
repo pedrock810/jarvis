@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from core.main import hear
-from voice.stt import FRAME_SAMPLES, SpeechInput, UtteranceSegmenter, WhisperTranscriber
+from voice.stt import FRAME_SAMPLES, Microphone, SpeechInput, Transcription, UtteranceSegmenter, WhisperTranscriber
 
 SPEECH, QUIET, BETWEEN = 0.9, 0.0, 0.4  # BETWEEN: abaixo do limiar, mas acima da histerese
 
@@ -75,13 +75,14 @@ class FakeMicrophone:
 
 
 class FakeTranscriber:
-    def __init__(self, text):
+    def __init__(self, text, clear=True):
         self.text = text
+        self.clear = clear
         self.heard = []
 
     def transcribe(self, audio):
         self.heard.append(len(audio))
-        return self.text
+        return Transcription(self.text, self.clear)
 
 
 def speech_input(probabilities, text="Que horas são, Jarvis?"):
@@ -116,9 +117,85 @@ def test_what_was_heard_never_goes_to_the_log(caplog):
     assert "secreta" not in caplog.text
 
 
+class FakeInputStream:
+    """Um headset que dorme quando fechado: depois de abrir, entrega silêncio digital por 22 quadros."""
+
+    opened = 0
+
+    def __init__(self, callback, **options):
+        self.callback = callback
+        self.closed = False
+
+    def start(self):
+        type(self).opened += 1
+        for _ in range(22):
+            self.send(0.0)
+        for _ in range(5):
+            self.send(0.001)
+
+    def send(self, level):
+        self.callback(np.full((FRAME_SAMPLES, 1), level, dtype=np.float32), FRAME_SAMPLES, None, None)
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def microphone(monkeypatch):
+    import sounddevice
+
+    monkeypatch.setattr(FakeInputStream, "opened", 0)
+    monkeypatch.setattr(sounddevice, "InputStream", FakeInputStream)
+    monkeypatch.setattr(sounddevice, "check_input_settings", lambda **options: None)
+    return Microphone()
+
+
+def test_opening_waits_for_the_microphone_to_wake_up(microphone):
+    with microphone:
+        microphone._stream.send(0.5)
+
+        assert next(microphone.frames())[0] == 0.5  # nada do silêncio da abertura
+
+
+def test_kept_open_microphone_does_not_fall_asleep_and_drops_what_it_hears_meanwhile(microphone):
+    with microphone.kept_open():
+        stream = microphone._stream
+        for level in (0.3, 0.4):
+            stream.send(0.9)  # o JARVIS falando, entre uma escuta e outra
+            with microphone:
+                stream.send(level)
+                assert next(microphone.frames())[0] == pytest.approx(level)
+            assert not stream.closed
+
+    assert stream.closed
+    assert FakeInputStream.opened == 1
+
+
+def test_microphone_closes_after_a_single_use_and_when_opening_fails(microphone, monkeypatch):
+    with microphone:
+        stream = microphone._stream
+    assert stream.closed
+
+    monkeypatch.setattr(microphone, "_wait_until_awake", lambda: (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        microphone.__enter__()
+    assert microphone._stream is None
+
+
+def test_default_preroll_keeps_a_name_the_detector_missed():
+    probabilities = [QUIET] * 40 + [SPEECH] * 20 + [QUIET] * 40
+
+    (utterance,) = run(UtteranceSegmenter(), probabilities)
+
+    assert utterance[0] == 40 - 25  # 800 ms antes
+
+
 def whisper_returning(*segments):
     transcriber = WhisperTranscriber.__new__(WhisperTranscriber)
-    fake = [SimpleNamespace(text=t, no_speech_prob=p, avg_logprob=lp) for t, p, lp in segments]
+    fake = [
+        SimpleNamespace(text=t, no_speech_prob=p, avg_logprob=lp, compression_ratio=ratio[0] if ratio else 1.0)
+        for t, p, lp, *ratio in segments
+    ]
     transcriber._model = SimpleNamespace(transcribe=lambda audio, **options: (iter(fake), None))
     return transcriber
 
@@ -134,14 +211,34 @@ def whisper_returning(*segments):
     ],
 )
 def test_whisper_hallucinations_are_dropped(segments, expected):
-    assert whisper_returning(*segments).transcribe(np.zeros(16_000, dtype=np.float32)) == expected
+    assert whisper_returning(*segments).transcribe(np.zeros(16_000, dtype=np.float32)) == Transcription(expected)
+
+
+def test_transcription_without_confidence_is_marked():
+    result = whisper_returning((" Jarvis,", 0.01, -0.2), (" clavissão", 0.05, -1.1)).transcribe(np.zeros(16_000))
+
+    assert result == Transcription("Jarvis, clavissão", clear=False)
+
+
+def test_repetition_is_not_taken_as_speech():
+    result = whisper_returning((" Jarvis" * 14, 0.1, -0.1, 7.5)).transcribe(np.zeros(16_000))
+
+    assert not result.clear
+
+
+def test_listen_once_does_not_return_what_it_did_not_understand():
+    listener, _, transcriber = speech_input([SPEECH] * 20 + [QUIET] * 40)
+    transcriber.clear = False
+
+    assert listener.listen_once() == ""
 
 
 class ScriptedSpeechInput:
     def __init__(self, result):
         self.result = result
 
-    def listen_once(self):
+    def listen_once(self, on_ready):
+        on_ready()
         if isinstance(self.result, BaseException):
             raise self.result
         return self.result
@@ -154,7 +251,7 @@ def test_hear_shows_and_returns_what_was_understood(capsys):
 
 def test_hear_handles_silence_and_ctrl_c(capsys):
     assert hear(ScriptedSpeechInput("")) is None
-    assert "Não ouvi nada" in capsys.readouterr().out
+    assert "Não ouvi ou não entendi" in capsys.readouterr().out
 
     assert hear(ScriptedSpeechInput(KeyboardInterrupt())) is None
     assert "(escuta cancelada)" in capsys.readouterr().out

@@ -28,6 +28,8 @@ Ctrl+C   interrompe uma resposta ou a fala"""
 
 
 ACKNOWLEDGEMENT = "Pois não, Senhor?"
+NOT_UNDERSTOOD = "Não entendi, Senhor. Pode repetir?"
+MAX_REPEATS = 2  # quantas vezes ele pede para repetir antes de voltar a esperar o nome
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -147,31 +149,45 @@ def wait_until_warm(warming: threading.Thread) -> bool:
 
 def hands_free(assistant: Assistant, listener: WakeListener, log_file: Path, speaker: Speaker | None = None) -> None:
     """Conversa só por voz, até um Ctrl+C durante a espera ou um erro no microfone."""
-    print('JARVIS pronto. Diga "JARVIS" e o seu pedido. Ctrl+C encerra.', flush=True)
-    while True:
-        try:
-            request = listener.wait_for_request()
-            while request == "":  # só o nome: ele se apresenta e espera o pedido
-                acknowledge(speaker)
-                request = listener.wait_for_follow_up()
-            if request is None:  # ninguém falou a tempo
-                continue
-        except KeyboardInterrupt:
-            print()
-            return
-        except Exception:
-            log.exception("Erro inesperado ao ouvir")
-            print("Não consegui ouvir pelo microfone. Os detalhes ficaram no log.", file=sys.stderr)
-            return
-        print(f"\nVocê (voz): {request}")
-        reply(assistant, request, log_file, speaker)
-        finish_speaking(speaker)
+    try:
+        with listener.microphone_open():
+            print('JARVIS pronto. Diga "JARVIS" e o seu pedido. Ctrl+C encerra.', flush=True)
+            while True:
+                if request := next_request(listener, speaker):
+                    print(f"\nVocê (voz): {request}")
+                    reply(assistant, request, log_file, speaker)
+                    finish_speaking(speaker)
+    except KeyboardInterrupt:
+        print()
+    except Exception:
+        log.exception("Erro inesperado ao ouvir")
+        print("Não consegui ouvir pelo microfone. Os detalhes ficaram no log.", file=sys.stderr)
 
 
-def acknowledge(speaker: Speaker | None) -> None:
-    print(f"\nJARVIS: {ACKNOWLEDGEMENT}", flush=True)
+def next_request(listener: WakeListener, speaker: Speaker | None = None) -> str | None:
+    """Espera ser chamado e devolve o pedido. None se, depois do chamado, ele não veio.
+
+    Só com o nome, ou com uma fala confusa, o JARVIS pergunta e espera de novo. O que não foi
+    entendido não vai para o modelo nem para o histórico, onde atrapalharia o resto da conversa.
+    """
+    request = listener.wait_for_request()
+    repeats = 0
+    while request and not (request.text and request.clear):
+        if request.clear:
+            say(ACKNOWLEDGEMENT, speaker)
+        elif repeats < MAX_REPEATS:
+            say(NOT_UNDERSTOOD, speaker)
+            repeats += 1
+        else:
+            return None
+        request = listener.wait_for_follow_up()
+    return request.text if request else None
+
+
+def say(text: str, speaker: Speaker | None) -> None:
+    print(f"\nJARVIS: {text}", flush=True)
     if speaker:
-        speaker.say(ACKNOWLEDGEMENT)
+        speaker.say(text)
     finish_speaking(speaker)
 
 
@@ -223,9 +239,8 @@ def hear(speech_input: SpeechInput, speaker: Speaker | None = None) -> str | Non
     """Ouve uma pergunta pelo microfone e mostra o que foi entendido."""
     if speaker:
         speaker.stop()  # para o microfone não ouvir a própria voz do JARVIS
-    print("Ouvindo... pode falar.", flush=True)
     try:
-        text = speech_input.listen_once()
+        text = speech_input.listen_once(on_ready=lambda: print("Ouvindo... pode falar.", flush=True))
     except KeyboardInterrupt:
         print("(escuta cancelada)")
         return None
@@ -234,7 +249,7 @@ def hear(speech_input: SpeechInput, speaker: Speaker | None = None) -> str | Non
         print("Não consegui ouvir pelo microfone. Os detalhes ficaram no log.", file=sys.stderr)
         return None
     if not text:
-        print("Não ouvi nada. Tente de novo com /falar.")
+        print("Não ouvi ou não entendi. Tente de novo com /falar.")
         return None
     print(f"\nVocê (voz): {text}")
     return text

@@ -51,7 +51,7 @@ def test_model_receives_system_prompt_with_date_history_and_question():
 
     "".join(assistant.ask("Segunda"))
 
-    system, *history, question = client.received
+    system, *history, clock, question = client.received
     assert system.role is Role.SYSTEM
     assert Config().system_prompt in system.content
     assert spoken_date(datetime.now()) in system.content
@@ -62,6 +62,9 @@ def test_model_receives_system_prompt_with_date_history_and_question():
     assert client.tools == []  # sem ferramentas registradas, nenhuma é oferecida
     assert [m.content for m in history] == ["Primeira", "Pois não, Senhor."]
     assert (question.role, question.content) == (Role.USER, "Segunda")
+    # A hora de novo, perto da pergunta, para uma conversa confusa não a esconder.
+    assert clock.role is Role.SYSTEM
+    assert re.fullmatch(r"Agora são \d{2}:\d{2}\.", clock.content)
 
 
 def test_failed_reply_stays_out_of_history():
@@ -101,7 +104,7 @@ def test_long_conversation_drops_oldest_whole_turns_to_fit_context():
         "".join(assistant.ask(f"pergunta {i} " + "p" * 300))
         assert sum(map(_estimate_tokens, client.received)) <= budget
 
-    _, *history, _ = client.received
+    _, *history, _, _ = client.received  # sistema, conversa, hora e pergunta
     assert 0 < len(history) < 2 * 59
     assert [m.role for m in history] == [Role.USER, Role.ASSISTANT] * (len(history) // 2)
     assert history[-2].content.startswith("pergunta 58 ")

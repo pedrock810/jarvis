@@ -1,13 +1,14 @@
 """Modo mãos-livres: quem é chamado, o que é ignorado e a espera depois de só "JARVIS"."""
 
 import logging
+from contextlib import contextmanager, nullcontext
 
 import numpy as np
 import pytest
 
 from core.main import hands_free, wait_until_warm
-from voice.listener import WakeListener, addressed
-from voice.stt import FRAME_SAMPLES, Microphone, SpeechInput
+from voice.listener import Request, WakeListener, addressed
+from voice.stt import FRAME_SAMPLES, Microphone, SpeechInput, Transcription
 
 
 @pytest.mark.parametrize(
@@ -24,6 +25,7 @@ from voice.stt import FRAME_SAMPLES, Microphone, SpeechInput
         ("As Jarvis que horas são?", "que horas são?"),
         ("Ais Jarvis, que horas são?", "que horas são?"),
         ("Em Jarvis, boa noite!", "boa noite!"),
+        ("E Jarvis, que dia é hoje?", "que dia é hoje?"),
         ("Jarvis", ""),
         ("Ai, Jarvis!", ""),
     ],
@@ -34,7 +36,7 @@ def test_calls_by_name_become_requests(text, request_):
 
 @pytest.mark.parametrize(
     "text",
-    ["", "Que horas são?", "Ontem eu falei com o Jarvis.", "O Jarvis é muito útil.", "Javissim", "Jarvisim", "Já vi isso."],
+    ["", "Que horas são?", "Ontem eu falei com o Jarvis.", "O Jarvis é muito útil.", "E o Jarvis, funciona?", "Javissim", "Jarvisim", "Já vi isso."],
 )
 def test_other_speech_is_not_for_him(text):
     assert addressed(text) is None
@@ -44,11 +46,18 @@ SPEECH, QUIET = [0.9] * 20, [0.0] * 40
 
 
 class FakeMicrophone:
-    """Cada abertura do microfone toca o próximo trecho do roteiro."""
+    """Cada escuta toca o próximo trecho do roteiro. `open` diz se ele está escutando."""
 
     def __init__(self, *sessions):
         self.sessions = list(sessions)
         self.open = False
+        self.kept = []
+
+    @contextmanager
+    def kept_open(self):
+        self.kept.append("aberto")
+        yield
+        self.kept.append("fechado")
 
     def __enter__(self):
         self.open = True
@@ -65,11 +74,14 @@ class FakeMicrophone:
 
 
 class FakeTranscriber:
+    """Um "?" no começo do texto marca uma transcrição sem confiança."""
+
     def __init__(self, *texts):
         self.texts = list(texts)
 
     def transcribe(self, audio):
-        return self.texts.pop(0)
+        text = self.texts.pop(0)
+        return Transcription(text.removeprefix("?"), clear=not text.startswith("?"))
 
 
 def make_listener(sessions, texts):
@@ -81,7 +93,7 @@ def test_ignores_everything_until_the_name_and_leaves_no_trace(caplog, capsys):
     caplog.set_level(logging.DEBUG)
     listener, microphone = make_listener([(SPEECH + QUIET) * 3], ["minha senha", "", "Jarvis, segredo"])
 
-    assert listener.wait_for_request() == "segredo"
+    assert listener.wait_for_request() == Request("segredo")
 
     assert not microphone.open
     assert len([r for r in caplog.records if "Fala transcrita" in r.message]) == 1  # só a que era para ele
@@ -93,13 +105,13 @@ def test_ignores_everything_until_the_name_and_leaves_no_trace(caplog, capsys):
 def test_waits_for_the_name_without_a_time_limit():
     listener, _ = make_listener([[0.0] * 5000 + SPEECH + QUIET], ["Jarvis, oi"])
 
-    assert listener.wait_for_request() == "oi"
+    assert listener.wait_for_request() == Request("oi")
 
 
 def test_follow_up_does_not_need_the_name():
     for text in ("que horas são?", "Jarvis, que horas são?"):
         listener, _ = make_listener([SPEECH + QUIET], [text])
-        assert listener.wait_for_follow_up() == "que horas são?"
+        assert listener.wait_for_follow_up() == Request("que horas são?")
 
 
 def test_follow_up_gives_up_after_the_time_limit():
@@ -118,7 +130,7 @@ class Assistant:
 
 
 class FakeSpeaker:
-    """Confere que o microfone está fechado sempre que o JARVIS fala."""
+    """Confere que ninguém está escutando enquanto o JARVIS fala."""
 
     def __init__(self, microphone):
         self.microphone = microphone
@@ -163,6 +175,37 @@ def test_only_the_name_is_acknowledged_and_the_next_speech_is_the_request(tmp_pa
     assert said == ["Pois não, Senhor?", "Pronto, Senhor."]
 
 
+def test_what_was_not_understood_is_asked_again_and_never_reaches_the_model(tmp_path, capsys):
+    asked, said = converse([SPEECH + QUIET] * 3, ["?Jarvis, clavissão", "?Tchau, pessoal!", "que horas são?"], tmp_path)
+
+    assert asked == ["que horas são?"]
+    assert said == ["Não entendi, Senhor. Pode repetir?"] * 2 + ["Pronto, Senhor."]
+    assert "clavissão" not in capsys.readouterr().out
+
+
+def test_the_name_alone_is_a_call_even_when_barely_heard(tmp_path):
+    asked, said = converse([SPEECH + QUIET] * 2, ["?Jarvis", "oi"], tmp_path)
+
+    assert asked == ["oi"]
+    assert said[0] == "Pois não, Senhor?"
+
+
+def test_stops_asking_after_a_few_tries_and_needs_the_name_again(tmp_path):
+    sessions = [SPEECH + QUIET] * 3 + [(SPEECH + QUIET) * 2]
+
+    asked, said = converse(sessions, ["?Jarvis, a", "?b", "?c", "sem o nome", "Jarvis, oi"], tmp_path)
+
+    assert asked == ["oi"]
+    assert len(said) == 3  # dois pedidos para repetir e a resposta
+
+
+def test_unclear_speech_without_the_name_is_ignored(tmp_path):
+    asked, said = converse([(SPEECH + QUIET) * 2], ["?vozes ao longe", "Jarvis, oi"], tmp_path)
+
+    assert asked == ["oi"]
+    assert said == ["Pronto, Senhor."]
+
+
 def test_after_the_time_limit_the_name_is_needed_again(tmp_path):
     sessions = [SPEECH + QUIET, [0.0] * 260, (SPEECH + QUIET) * 2]
 
@@ -173,6 +216,8 @@ def test_after_the_time_limit_the_name_is_needed_again(tmp_path):
 
 def test_microphone_errors_end_the_mode_with_a_message(tmp_path, capsys, caplog):
     class BrokenListener:
+        microphone_open = nullcontext
+
         def wait_for_request(self):
             raise OSError("microfone sumiu")
 
