@@ -15,6 +15,8 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
+from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -149,6 +151,8 @@ class UtteranceSegmenter:
 class Microphone:
     """Lê o microfone a 16 kHz, mono, em quadros de 512 amostras."""
 
+    MAX_SILENT_WAITS = 10  # de 0,5 s cada
+
     def __init__(self, device: str | None = None):
         import sounddevice
 
@@ -179,11 +183,18 @@ class Microphone:
         self._stream = None
 
     def frames(self) -> Iterator[np.ndarray]:
+        silent_waits = 0
         while self._stream is not None:
             try:
-                yield self._queue.get(timeout=0.5)
+                frame = self._queue.get(timeout=0.5)
             except queue.Empty:
+                # Mesmo em silêncio os quadros chegam: sem nenhum, o microfone foi desconectado.
+                silent_waits += 1
+                if silent_waits >= self.MAX_SILENT_WAITS:
+                    raise OSError("o microfone parou de enviar áudio") from None
                 continue
+            silent_waits = 0
+            yield frame
 
     def _callback(self, indata, frames, time_info, status) -> None:
         try:
@@ -238,8 +249,25 @@ def _local_model_path(model: str, root: Path, on_download: Callable[[str], None]
         ) from error
 
 
+@dataclass(frozen=True)
+class Heard:
+    """Uma fala transcrita. O registro no log fica a cargo de quem a usa, e nunca inclui o texto."""
+
+    text: str
+    audio_seconds: float
+    transcription_seconds: float
+
+    def log(self) -> None:
+        log.info(
+            "Fala transcrita: segundos_audio=%.1f segundos_transcricao=%.2f caracteres=%d",
+            self.audio_seconds,
+            self.transcription_seconds,
+            len(self.text),
+        )
+
+
 class SpeechInput:
-    """Ouve uma fala pelo microfone e devolve o texto."""
+    """Ouve falas pelo microfone e devolve o texto delas."""
 
     def __init__(
         self,
@@ -259,6 +287,18 @@ class SpeechInput:
 
         Devolve "" se ninguém falou ou se não deu para entender.
         """
+        with closing(self.utterances(timeout)) as utterances:
+            for heard in utterances:
+                heard.log()
+                return heard.text
+        return ""
+
+    def utterances(self, timeout: float | None = None) -> Iterator[Heard]:
+        """Transcreve uma fala após a outra, com o microfone aberto.
+
+        Termina depois de `timeout` segundos sem ninguém falando (None espera para sempre).
+        O que for dito durante uma transcrição fica na fila do microfone e não se perde.
+        """
         with self._lock, self._microphone as microphone:
             if hasattr(self._vad, "reset"):
                 self._vad.reset()
@@ -267,23 +307,16 @@ class SpeechInput:
             for frame in microphone.frames():
                 utterance = segmenter.push(frame, self._vad(frame))
                 if utterance is not None:
-                    return self._transcribe(utterance)
-                if not segmenter.active:
+                    yield self._transcribe(utterance)
+                elif not segmenter.active and timeout is not None:
                     waited += FRAME_MS / 1000
                     if waited >= timeout:
-                        return ""
-        return ""
+                        return
 
-    def _transcribe(self, audio: np.ndarray) -> str:
+    def _transcribe(self, audio: np.ndarray) -> Heard:
         started = time.monotonic()
         text = self._transcriber.transcribe(audio)
-        log.info(
-            "Fala transcrita: segundos_audio=%.1f segundos_transcricao=%.2f caracteres=%d",
-            len(audio) / SAMPLE_RATE,
-            time.monotonic() - started,
-            len(text),
-        )
-        return text
+        return Heard(text, len(audio) / SAMPLE_RATE, time.monotonic() - started)
 
 
 def start_speech_input(config) -> SpeechInput | None:

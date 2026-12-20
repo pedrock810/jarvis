@@ -2,7 +2,7 @@
 
 A personal AI assistant that runs entirely on your own computer. It needs no external APIs or paid services.
 
-JARVIS speaks Brazilian Portuguese. For now it chats in the terminal, listens through the microphone, reads its replies aloud with a local voice, and remembers what was said during the conversation. Closing it forgets the conversation. It knows the current date and time, and uses built-in tools for exact arithmetic and calendar questions: weekdays, days until a date, adding days or hours, and Brazilian national holidays (including Carnival and Easter).
+JARVIS speaks Brazilian Portuguese. It chats in the terminal or hands-free by voice, listens through the microphone, reads its replies aloud with a local voice, and remembers what was said during the conversation. Closing it forgets the conversation. It knows the current date and time, and uses built-in tools for exact arithmetic and calendar questions: weekdays, days until a date, adding days or hours, and Brazilian national holidays (including Carnival and Easter).
 
 ## Installation
 
@@ -23,6 +23,8 @@ The first time JARVIS starts, it downloads its voice model (about 350 MB) to `da
 ```
 
 While you type the first question, JARVIS loads the model onto the GPU in the background, so the first reply doesn't wait for it.
+
+To talk without the keyboard, add `--voz` (see [Hands-free mode](#hands-free-mode)).
 
 | Command | What it does |
 |---|---|
@@ -48,6 +50,18 @@ The voice can be changed in `.env`: `JARVIS_VOICE` (on or off), `JARVIS_TTS_VOIC
 `/falar` records one question from the microphone and sends it to JARVIS. Speech detection uses Silero VAD, and the recording ends after a short silence. [faster-whisper](https://github.com/SYSTRAN/faster-whisper) then transcribes it on the CPU, in Portuguese. The Whisper model downloads to `data/models/whisper/` the first time `/falar` is used.
 
 Audio and transcripts never leave the computer, and they are never logged or stored: the log only keeps durations and sizes. Settings: `JARVIS_MICROPHONE`, `JARVIS_STT_MODEL` and `JARVIS_VAD_THRESHOLD`.
+
+### Hands-free mode
+
+```powershell
+.venv\Scripts\python.exe -m core.main --voz
+```
+
+The microphone stays open, and JARVIS answers only what starts with his name: "JARVIS, que horas são?", or "Ai, JARVIS, ...". Say just "JARVIS" and he answers "Pois não, Senhor?", then takes your next sentence, for up to 8 seconds.
+
+Anything else is transcribed on the computer and dropped at once: it is not shown, not sent to the model and not logged. He doesn't listen while he answers. `Ctrl+C` stops a reply, or ends JARVIS while he is listening.
+
+Names that sound alike, such as "Charles", can wake him.
 
 ### Other devices
 

@@ -20,6 +20,8 @@ CONNECT_TIMEOUT_SECONDS = 5.0
 # Mostrado quando a resposta atinge o tamanho máximo.
 TRUNCATED_NOTICE = "\n(Resposta cortada no limite de tamanho, Senhor. Peça para eu continuar.)"
 
+WARM_UP_TOKENS = 8
+
 
 class OllamaError(Exception):
     """Falha ao falar com o Ollama, com uma mensagem pronta para mostrar ao usuário."""
@@ -63,7 +65,9 @@ class OllamaClient:
                     think=self._config.think,
                     options={
                         "num_ctx": self._config.context_tokens,
-                        "num_predict": 1,
+                        # Com 1 só, o Ollama não chega a gerar palavra por palavra, e a primeira
+                        # geração depois de ligar o PC é lenta (21 s medidos para 13 tokens).
+                        "num_predict": WARM_UP_TOKENS,
                         "temperature": self._config.temperature,
                     },
                 )
