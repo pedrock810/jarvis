@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from ai.ollama_client import OllamaClient
@@ -14,6 +15,9 @@ from core.tools import ToolRegistry
 # Quantas vezes o modelo é chamado numa mesma pergunta. Na última, ele não recebe
 # ferramentas e precisa responder com o que já tem.
 MAX_MODEL_ROUNDS = 3
+# Quantas perguntas seguidas podem vir antes do "continue" sem que a resposta interrompida se perca.
+MAX_SKIPPED = 1
+MIN_REPLY_TOKENS = 256  # para terminar uma resposta interrompida quando já estava perto do limite
 
 # Cumprimento no começo da mensagem, com ou sem "JARVIS" antes: "Boa noite", "JARVIS, oi!".
 _GREETING = re.compile(
@@ -23,6 +27,44 @@ _GREETING = re.compile(
     re.IGNORECASE,
 )
 
+# O fim da frase anterior: depois dele começa a última frase do texto.
+_SENTENCE_END = re.compile(r"[.!?…]+[\"'”)]*\s+|\n+")
+
+# Só um pedido para seguir: "continue, mas mais resumido" já é uma pergunta nova.
+_CONTINUE = re.compile(
+    r"^\W*(?:(?:ai|aí|ei|hey|ok|jarvis|certo|agora|então|por favor)\W+)*(?:(?:você )?(?:pode|poderia)\W+)?"
+    r"(?:continu(?:e|a|ar)|pros(?:s|\s?s)?iga|prossegue|prosseguir|siga|segue|seguir|retome|retoma|retomar)"
+    r"(?:\W+(?:por favor|então|agora|aí|senhor|explicando|falando|contando|a falar"
+    r"|(?:com )?a (?:explicação|resposta|história)|(?:a partir )?de onde (?:você |tinha |havia )*(?:parou|parado|estava)"
+    r"|do ponto (?:em que|onde|que) (?:você )?(?:parou|estava)"
+    r"|o que (?:você )?estava (?:dizendo|falando|explicando|contando)))*\W*$",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class _Reply:
+    """Uma resposta, com o bastante para ser retomada do ponto em que foi interrompida."""
+
+    messages: list[Message]  # a conversa enviada ao modelo, até a pergunta
+    written: list[Message] = field(default_factory=list)  # rodadas terminadas e resultados de ferramentas
+    round: int = 1
+    round_text: str = ""  # texto da rodada em andamento
+    text: str = ""  # tudo o que já foi escrito, de todas as rodadas
+    complete: bool = False  # o modelo terminou de escrever
+    resume_at: int = 0  # de onde, em `text`, um "continue" retoma
+    skipped: int = 0  # perguntas feitas desde a interrupção
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """O último `ask()`: o trecho de `reply` que ele devolveu começa em `start`."""
+
+    question: Message
+    reply: _Reply
+    start: int
+    in_history: bool
+
 
 class Assistant:
     def __init__(self, config: Config, client: OllamaClient, tools: ToolRegistry | None = None):
@@ -30,7 +72,8 @@ class Assistant:
         self._client = client
         self._tools = tools or ToolRegistry()
         self._turns: list[Turn] = []
-        self._last_reply: str | None = None
+        self._last: _Asked | None = None
+        self._paused: _Reply | None = None  # resposta interrompida, à espera de um "continue"
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -47,66 +90,101 @@ class Assistant:
 
         Se o modelo pedir ferramentas, o JARVIS as executa e devolve os resultados ao
         modelo, que continua a resposta. A troca só entra no histórico quando termina. Se for
-        interrompida, entra a parte que já tinha sido escrita, para a conversa poder continuar;
-        se falhar, não entra nada.
+        interrompida, entra a parte que já tinha sido escrita; se falhar, não entra nada.
+
+        Um "continue" depois de uma interrupção retoma aquela resposta, em vez de pedir outra.
         """
-        self._last_reply = None
-        said: list[str] = []
-        try:
-            for part in self._ask(text):
-                said.append(part)
-                yield part
-        except (GeneratorExit, KeyboardInterrupt):
-            if "".join(said).strip():
-                self._turns.append((Message(Role.USER, text), Message(Role.ASSISTANT, "".join(said).strip())))
-                self._last_reply = "".join(said)
-            raise
-        self._last_reply = "".join(said)
-
-    def cut_last_reply(self, length: int) -> None:
-        """Deixa no histórico só o começo da última resposta: o que o usuário chegou a ouvir."""
-        if self._last_reply is None or length >= len(self._last_reply.rstrip()):
-            return
-        question = self._turns.pop()[0]
-        if heard := self._last_reply[:length].strip():
-            self._turns.append((question, Message(Role.ASSISTANT, heard)))
-        self._last_reply = None
-
-    def _ask(self, text: str) -> Iterator[str]:
         question = Message(Role.USER, text)
-        messages = self._build_messages(question)
-        exchange: list[Message] = [question]
-        last_text = ""
+        resuming = self._paused is not None and is_continue_order(text)
+        if resuming:
+            reply = self._paused
+        else:
+            if self._paused:
+                self._paused.skipped += 1
+                if self._paused.skipped > MAX_SKIPPED:
+                    self._paused = None
+            reply = _Reply(self._build_messages(question))
+        start = reply.resume_at
+        self._last = None
+        try:
+            if rest := reply.text[start:]:
+                yield rest  # já estava escrito: sai igual, sem passar pelo modelo
+            if not reply.complete:
+                yield from self._write(reply)
+        except (GeneratorExit, KeyboardInterrupt):
+            said = reply.text[start:].strip()
+            if said:
+                self._turns.append((question, Message(Role.ASSISTANT, said)))
+            self._last = _Asked(question, reply, start, in_history=bool(said))
+            self._pause(reply, len(reply.text) if reply.complete else _last_sentence_start(reply.text))
+            raise
+        if resuming:
+            self._turns.append((question, Message(Role.ASSISTANT, reply.text[start:].strip())))
+            self._paused = None
+        else:
+            self._turns.append((question, *reply.written))
+        self._last = _Asked(question, reply, start, in_history=True)
 
-        for round_number in range(1, MAX_MODEL_ROUNDS + 1):
-            offer_tools = bool(self._tools) and round_number < MAX_MODEL_ROUNDS
-            parts: list[str] = []
+    def pause_reply(self, resume_at: int, heard: int | None = None) -> None:
+        """A fala da última resposta parou no meio: um "continue" a retoma a partir de `resume_at`.
+
+        Com `heard`, o histórico fica só com o que o usuário chegou a ouvir. As duas posições
+        contam a partir do começo do texto que o último `ask()` devolveu.
+        """
+        last = self._last
+        if last is None:
+            return
+        self._last = None
+        said = last.reply.text[last.start :]
+        if heard is not None and last.in_history and heard < len(said.rstrip()):
+            self._turns.pop()
+            if kept := said[:heard].strip():
+                self._turns.append((last.question, Message(Role.ASSISTANT, kept)))
+        self._pause(last.reply, last.start + resume_at)
+
+    def _pause(self, reply: "_Reply", resume_at: int) -> None:
+        reply.resume_at = min(resume_at, len(reply.text))
+        reply.skipped = 0
+        if not reply.complete or reply.text[reply.resume_at :].strip():
+            self._paused = reply
+        elif self._paused is reply:
+            self._paused = None  # não sobrou nada, e completar uma resposta terminada é inventar
+
+    def _write(self, reply: "_Reply") -> Iterator[str]:
+        """Gera a resposta, ou o que falta dela, guardando em `reply` cada passo já dado."""
+        while True:
+            offer_tools = bool(self._tools) and reply.round < MAX_MODEL_ROUNDS
+            messages, options = reply.messages + reply.written, {}
+            if reply.round_text:
+                messages.append(Message(Role.ASSISTANT, reply.round_text))
+                # O limite de tamanho vale para a resposta inteira, para ela caber no contexto.
+                left = self._config.reply_tokens - _estimate_tokens(messages[-1])
+                options = {"max_tokens": max(left, MIN_REPLY_TOKENS)}
             calls: list[ToolCall] = []
-            for part in self._client.chat(messages, self._tools.schemas() if offer_tools else ()):
+            for part in self._client.chat(messages, self._tools.schemas() if offer_tools else (), **options):
                 if isinstance(part, ToolCall):
                     if offer_tools:
                         calls.append(part)
                     continue
-                if not parts and last_text and not last_text.endswith("\n"):
-                    yield "\n"  # separa o texto de antes e de depois das ferramentas
-                parts.append(part)
-                last_text = part
+                if not reply.round_text and reply.text and not reply.text.endswith("\n"):
+                    reply.text += "\n"  # separa o texto de antes e de depois das ferramentas
+                    yield "\n"
+                reply.text += part
+                reply.round_text += part
                 yield part
 
-            reply = Message(Role.ASSISTANT, "".join(parts), tool_calls=tuple(calls))
-            results = [
-                Message(Role.TOOL, self._tools.run(call), tool_name=call.name) for call in calls
-            ]
-            exchange += [reply, *results]
-            messages += [reply, *results]
+            # Primeiro os resultados: interrompida aqui, a rodada recomeça inteira, e não pela metade.
+            results = [Message(Role.TOOL, self._tools.run(call), tool_name=call.name) for call in calls]
+            reply.written += [Message(Role.ASSISTANT, reply.round_text, tool_calls=tuple(calls)), *results]
+            reply.round_text = ""
+            reply.round += 1
             if not calls:
-                break
-
-        self._turns.append(tuple(exchange))
+                reply.complete = True
+                return
 
     def reset(self) -> None:
         self._turns.clear()
-        self._last_reply = None
+        self._last = self._paused = None
 
     def _build_messages(self, question: Message) -> list[Message]:
         now = datetime.now()
@@ -134,6 +212,15 @@ class Assistant:
             used -= sum(map(_estimate_tokens, self._turns.pop(0)))
         history = self.history
         return [system, *history, clock, question] if history else [system, question]
+
+
+def is_continue_order(text: str) -> bool:
+    return _CONTINUE.match(text) is not None
+
+
+def _last_sentence_start(text: str) -> int:
+    ends = [match.end() for match in _SENTENCE_END.finditer(text.rstrip())]
+    return ends[-1] if ends else 0
 
 
 def is_greeting(text: str) -> bool:

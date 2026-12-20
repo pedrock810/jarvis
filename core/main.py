@@ -90,7 +90,7 @@ def main(arguments: list[str] | None = None) -> int:
             text = input("\nVocê: ").strip()
         except KeyboardInterrupt:
             if speaker and speaker.busy:
-                speaker.stop()  # o primeiro Ctrl+C só cala a voz
+                assistant.pause_reply(speaker.stop().start)  # o primeiro Ctrl+C só cala a voz
                 continue
             print()
             break
@@ -111,6 +111,8 @@ def main(arguments: list[str] | None = None) -> int:
             case "/falar":
                 # Preparada no primeiro uso. Se falhar, a mensagem já foi mostrada,
                 # e o próximo /falar tenta de novo (a internet pode ter voltado).
+                if speaker and speaker.busy:
+                    assistant.pause_reply(speaker.stop().start)  # para poder dizer "continue"
                 speech_input = speech_input or start_speech_input(config)
                 if speech_input and (heard := hear(speech_input, speaker)):
                     reply(assistant, heard, config.log_file, speaker if speaking else None)
@@ -176,6 +178,8 @@ def reply(
     except KeyboardInterrupt:
         log.info("Resposta interrompida pelo usuário")
         print("\n(resposta interrompida)")
+        if speaker:
+            assistant.pause_reply(speaker.stop().start)
     except OllamaError as error:
         print(f"\n{error}", file=sys.stderr)
     except Exception:

@@ -10,6 +10,7 @@ import pytest
 from core.hands_free import ACKNOWLEDGEMENT, NOT_UNDERSTOOD, HandsFree
 from core.main import wait_until_warm
 from voice.listener import Request
+from voice.tts import Spoken
 
 
 def wait_for(condition):
@@ -44,7 +45,7 @@ class ScriptedListener:
 class FakeSpeaker:
     """Com `hold`, continua falando até ser interrompido."""
 
-    def __init__(self, hold=False, spoken=12):
+    def __init__(self, hold=False, spoken=Spoken(5, 12)):
         self.hold = hold
         self.spoken = spoken
         self.said = []
@@ -56,7 +57,7 @@ class FakeSpeaker:
     def stop(self):
         self.stops += 1
         self.hold = False
-        spoken, self.spoken = self.spoken, 0
+        spoken, self.spoken = self.spoken, Spoken(0, 0)
         return spoken
 
     def wait(self, timeout):
@@ -69,8 +70,8 @@ class FakeAssistant:
     def __init__(self):
         self.cuts = []
 
-    def cut_last_reply(self, length):
-        self.cuts.append(length)
+    def pause_reply(self, resume_at, heard):
+        self.cuts.append((resume_at, heard))
 
 
 class Conversation:
@@ -139,7 +140,7 @@ def test_what_was_not_understood_is_asked_again_a_few_times_and_never_reaches_th
 )
 def test_calling_him_stops_the_answer_at_once(after_the_call, asked, said, caplog):
     caplog.set_level(logging.INFO)
-    talk = Conversation(speaker=FakeSpeaker(hold=True, spoken=12))
+    talk = Conversation(speaker=FakeSpeaker(hold=True))
 
     def silent_before_the_sentence_ends():
         assert not talk.hands_free._busy()
@@ -157,7 +158,7 @@ def test_calling_him_stops_the_answer_at_once(after_the_call, asked, said, caplo
 
     assert talk.asked == asked
     assert talk.speaker.said == said
-    assert talk.assistant.cuts == [12]  # no histórico, só o que ele chegou a falar
+    assert talk.assistant.cuts == [(5, 12)]  # retoma a frase cortada; no histórico, só o que falou
     assert "Resposta interrompida" in caplog.text
     assert "história" not in caplog.text
 
@@ -204,7 +205,7 @@ def test_first_ctrl_c_only_interrupts_the_answer():
     talk.run()
 
     assert talk.asked == ["conte uma história", "oi"]
-    assert talk.assistant.cuts == [12]
+    assert talk.assistant.cuts == [(5, 12)]
 
 
 def test_microphone_errors_end_the_mode_with_a_message(capsys, caplog):

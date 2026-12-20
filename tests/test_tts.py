@@ -1,6 +1,7 @@
 """Fala: divisão em frases, limpeza do texto e fila de fala, com motor e saída simulados."""
 
 import logging
+import re
 import threading
 import time
 
@@ -30,6 +31,17 @@ def test_dots_inside_numbers_do_not_end_a_sentence():
 
     assert sentences == ["Resulta em 385.270.083, Senhor."]
     assert rest == ["E 3.5 também."]
+
+
+def test_text_that_comes_all_at_once_is_split_like_streamed_text():
+    text = (
+        "Ele funciona com base no princípio da combustão, que é a reação química entre um combustível e o oxigênio, "
+        "liberando calor, que empurra o pistão para baixo. Depois, tudo recomeça.\n\n1. **Admissão**: o ar entra."
+    )
+    streamed, rest = split(*re.findall(r"\S+\s*", text))
+
+    assert split(text) == (streamed, rest)
+    assert all(len(sentence) <= 110 for sentence in streamed)
 
 
 def test_line_breaks_and_other_endings_split_sentences():
@@ -227,8 +239,38 @@ def test_stop_tells_how_much_of_the_text_was_spoken():
     speaker.say(text)
     assert player.started.wait(timeout=5)
 
-    assert text[: speaker.stop()] == "**Primeira** frase. "
-    assert speaker.stop() == 0  # já contado
+    start, end = speaker.stop()
+    assert text[start:end] == "**Primeira** frase. "
+    assert speaker.stop() == (0, 0)  # já contado
+    speaker.close()
+
+
+def test_stop_tells_where_the_cut_sentence_began():
+    class HoldsTheSecond(FakePlayer):
+        def play(self, audio, sample_rate, keep_playing):
+            self.hold = len(self.played) == 1
+            if self.hold:
+                second.set()
+            super().play(audio, sample_rate, keep_playing)
+
+    second = threading.Event()
+    speaker = Speaker(FakeEngine(), HoldsTheSecond())
+    text = "Primeira.\n\n2. **Segunda** frase. Terceira."
+
+    speaker.say(text)
+    assert second.wait(timeout=5)
+
+    assert text[speaker.stop().start :] == "2. **Segunda** frase. Terceira."
+    speaker.close()
+
+
+def test_a_sentence_heard_to_the_end_is_not_repeated():
+    speaker = Speaker(FakeEngine(), FakePlayer())
+
+    speaker.feed("Primeira frase. Segunda fra")
+    assert speaker.wait(timeout=5)
+
+    assert speaker.stop() == (16, 16)
     speaker.close()
 
 

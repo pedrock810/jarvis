@@ -103,7 +103,7 @@ class HandsFree:
         if self._answering:
             log.info("Resposta interrompida pelo usuário")
             if spoken is not None:
-                self._assistant.cut_last_reply(spoken)
+                self._assistant.pause_reply(spoken.start, heard=spoken.end)
 
     def _answer(self, text: str, cancelled: threading.Event) -> None:
         self._respond(text, cancelled.is_set)

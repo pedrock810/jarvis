@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from ai.ollama_client import OllamaError
-from core.assistant import Assistant, _estimate_tokens, greeting_for, is_greeting
+from core.assistant import Assistant, _estimate_tokens, greeting_for, is_continue_order, is_greeting
 from core.dates import spoken_date
 from core.config import Config
 from core.messages import Message, Role
@@ -187,20 +187,214 @@ def test_history_is_cut_to_what_the_user_heard():
     for length, kept in ((11, "Uma frase."), (23, "Uma frase. Outra frase."), (500, "Uma frase. Outra frase.")):
         assistant.reset()
         "".join(assistant.ask("Conte"))
-        assistant.cut_last_reply(length)
+        assistant.pause_reply(0, heard=length)
         assert [m.content for m in assistant.history] == ["Conte", kept]
 
-    assistant.cut_last_reply(0)  # nada chegou a ser falado
-    assert assistant.history == ()
+    "".join(assistant.ask("Outra"))
+    assistant.pause_reply(0, heard=0)  # nada chegou a ser falado
+    assert [m.content for m in assistant.history] == ["Conte", "Uma frase. Outra frase."]
 
 
-def test_cutting_after_a_failed_reply_leaves_the_older_turns_alone():
+def test_pausing_after_a_failed_reply_leaves_the_older_turns_alone():
     assistant, client = make_assistant()
     "".join(assistant.ask("Primeira"))
     client.fail_after_first_part = True
     with pytest.raises(OllamaError):
         "".join(assistant.ask("Segunda"))
 
-    assistant.cut_last_reply(0)
+    assistant.pause_reply(0, heard=0)
 
     assert [m.content for m in assistant.history] == ["Primeira", "Pois não, Senhor."]
+
+
+# --- "continue" depois de uma interrupção
+
+
+class StoryClient:
+    """Escreve `STORY` palavra por palavra e continua do ponto em que a última mensagem parou."""
+
+    def __init__(self):
+        self.calls = []  # (mensagens, limite de tamanho)
+
+    def chat(self, messages, tools=(), max_tokens=None):
+        self.calls.append((list(messages), max_tokens))
+        last = messages[-1]
+        if last.role is Role.USER and last.content != "Conte":
+            yield f"[{last.content}]"
+            return
+        done = last.content if last.role is Role.ASSISTANT else ""
+        assert STORY.startswith(done)
+        yield from re.findall(r"\S+\s*|\s+", STORY[len(done) :])
+
+
+STORY = "Era uma vez um rei. Ele tinha três filhos. O mais velho saiu pelo mundo. Fim, Senhor."
+
+
+def storyteller():
+    client = StoryClient()
+    return Assistant(Config(), client), client
+
+
+def ask_until(assistant, text, written):
+    """Pergunta e interrompe assim que `written` aparecer na resposta."""
+    parts = assistant.ask(text)
+    got = ""
+    while written not in got:
+        got += next(parts)
+    parts.close()
+    return got
+
+
+def ask(assistant, text):
+    return "".join(assistant.ask(text))
+
+
+def test_continue_says_the_rest_already_written_without_asking_the_model():
+    assistant, client = storyteller()
+    ask(assistant, "Conte")
+    second = STORY.index("Ele tinha")
+    assistant.pause_reply(second, heard=STORY.index("O mais"))
+
+    assert ask(assistant, "continue.") == STORY[second:]
+
+    assert len(client.calls) == 1
+    assert [m.content for m in assistant.history] == [
+        "Conte", "Era uma vez um rei. Ele tinha três filhos.", "continue.", STORY[second:],
+    ]
+
+
+@pytest.mark.parametrize("cut", ["Era ", "rei. ", "três ", "filhos. ", "pelo "])
+def test_continue_lets_the_model_finish_what_it_had_not_written(cut):
+    assistant, client = storyteller()
+    written = ask_until(assistant, "Conte", cut)
+
+    rest = ask(assistant, "pode continuar")
+
+    assert STORY.endswith(rest) and (written + rest).count("Era uma vez") <= 2
+    sentence_start = max(written.rstrip().rfind(". ") + 2, 0) if ". " in written.rstrip() else 0
+    assert rest == STORY[sentence_start:]  # desde o começo da frase cortada, sem pular nada
+    messages, limit = client.calls[-1]
+    assert (messages[-1].role, messages[-1].content) == (Role.ASSISTANT, written)
+    assert messages[-2].content == "Conte"  # o modelo não vê o "continue"
+    assert 0 < limit < Config().reply_tokens
+
+
+def test_interrupted_twice_in_a_row():
+    assistant, client = storyteller()
+    ask(assistant, "Conte")
+    second, third = STORY.index("Ele tinha"), STORY.index("O mais")
+    assistant.pause_reply(second, heard=second)
+
+    assert ask(assistant, "continue") == STORY[second:]
+    assistant.pause_reply(third - second, heard=third - second)  # posições contadas do novo trecho
+
+    assert ask(assistant, "continue") == STORY[third:]
+    assert len(client.calls) == 1
+
+
+def test_interrupted_while_the_rest_is_being_written():
+    assistant, _ = storyteller()
+    ask_until(assistant, "Conte", "três ")
+    ask_until(assistant, "continue", "mais ")
+
+    assert ask(assistant, "continue") == STORY[STORY.index("O mais") :]
+
+
+def test_interrupted_before_the_first_word_is_answered_on_continue():
+    assistant, client = storyteller()
+    parts = assistant.ask("Conte")
+
+    class Interrupted:
+        def chat(self, messages, tools=()):
+            raise KeyboardInterrupt
+            yield
+
+    assistant._client = Interrupted()
+    with pytest.raises(KeyboardInterrupt):
+        next(parts)
+    assistant._client = client
+
+    assert ask(assistant, "continue") == STORY
+
+
+def test_a_finished_reply_is_never_extended():
+    assistant, client = storyteller()
+    ask(assistant, "Conte")
+    assistant.pause_reply(len(STORY), heard=len(STORY))
+
+    assert ask(assistant, "continue") == "[continue]"  # segue para o modelo, como um pedido comum
+    assert all(limit is None for _, limit in client.calls)
+
+
+def test_after_the_rest_is_said_there_is_nothing_left_to_continue():
+    assistant, _ = storyteller()
+    ask(assistant, "Conte")
+    assistant.pause_reply(20)
+    ask(assistant, "continue")
+
+    assert ask(assistant, "continue") == "[continue]"
+
+
+def test_one_question_in_between_keeps_the_place_and_two_forget_it():
+    assistant, _ = storyteller()
+    for questions, expected in ((1, STORY[20:]), (2, "[continue]")):
+        ask(assistant, "Conte")
+        assistant.pause_reply(20)
+        for _ in range(questions):
+            ask(assistant, "que horas são?")
+        assert ask(assistant, "continue") == expected
+
+
+def test_another_interrupted_reply_takes_the_place():
+    assistant, _ = storyteller()
+    ask(assistant, "Conte")
+    assistant.pause_reply(20)
+    ask(assistant, "outra")
+    assistant.pause_reply(0, heard=7)
+
+    assert ask(assistant, "continue") == "[outra]"
+
+
+def test_clearing_the_conversation_forgets_the_place():
+    assistant, _ = storyteller()
+    ask(assistant, "Conte")
+    assistant.pause_reply(20)
+    assistant.reset()
+
+    assert ask(assistant, "continue") == "[continue]"
+
+
+def test_a_failure_while_continuing_keeps_the_place():
+    assistant, client = storyteller()
+    ask_until(assistant, "Conte", "três ")
+
+    class Broken:
+        def chat(self, messages, tools=(), max_tokens=None):
+            raise OllamaError("caiu")
+            yield
+
+    assistant._client = Broken()
+    with pytest.raises(OllamaError):
+        ask(assistant, "continue")
+    assistant._client = client
+
+    assert ask(assistant, "continue") == STORY[STORY.index("Ele tinha") :]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["continue", "Continue.", "continua!", "pode continuar", "Pode continuar, por favor.", "prossiga", "JARVIS, continue",
+     "continue de onde parou", "continua de onde você parou.", "continue a explicação", "continue explicando",
+     "pode continuar de onde você tinha parado?", "segue", "continue o que estava dizendo", "prosiga.", "pros siga"],
+)
+def test_recognizes_orders_to_continue(text):
+    assert is_continue_order(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["continue, mas mais resumido", "continua chovendo?", "continue com a história do Brasil", "quem continua no cargo?",
+     "segue a receita do bolo", "pode parar", "pare", "não continue", ""],
+)
+def test_ignores_requests_that_only_look_like_continue(text):
+    assert not is_continue_order(text)

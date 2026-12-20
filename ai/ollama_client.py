@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 CONNECT_TIMEOUT_SECONDS = 5.0
 
 # Mostrado quando a resposta atinge o tamanho máximo.
+EMPTY_THINKING = "<think>\n\n</think>\n\n"
 TRUNCATED_NOTICE = "\n(Resposta cortada no limite de tamanho, Senhor. Peça para eu continuar.)"
 
 WARM_UP_TOKENS = 8
@@ -77,26 +78,34 @@ class OllamaClient:
         return True
 
     def chat(
-        self, messages: Sequence[Message], tools: Sequence[dict[str, Any]] = ()
+        self, messages: Sequence[Message], tools: Sequence[dict[str, Any]] = (), max_tokens: int | None = None
     ) -> Iterator[str | ToolCall]:
         """Envia a conversa ao modelo e devolve a resposta em partes.
 
-        Cada parte é um trecho de texto ou um pedido de ferramenta (`ToolCall`).
+        Cada parte é um trecho de texto ou um pedido de ferramenta (`ToolCall`). Se a última
+        mensagem for do assistente, o modelo a continua a partir da última palavra.
         """
+        max_tokens = max_tokens or self._config.reply_tokens
+        sent = [message.to_ollama() for message in messages]
+        if sent and sent[-1]["role"] == "assistant" and not self._config.think:
+            # O Ollama só põe o bloco de pensamento vazio quando a última mensagem não é do
+            # assistente. Sem ele, o qwen3 trata o começo da resposta como pensamento: completa
+            # a frase, fecha o bloco e escreve a resposta inteira de novo.
+            sent[-1] = {**sent[-1], "content": EMPTY_THINKING + sent[-1]["content"]}
         started = time.monotonic()
         reply_chars = 0
         tool_calls = 0
         with self._friendly_errors("resposta"):
             stream = self._client.chat(
                 model=self._config.model,
-                messages=[message.to_ollama() for message in messages],
+                messages=sent,
                 tools=list(tools) or None,
                 stream=True,
                 think=self._config.think,
                 options={
                     "num_ctx": self._config.context_tokens,
                     # Sem limite, um modelo que entra em repetição geraria texto para sempre.
-                    "num_predict": self._config.reply_tokens,
+                    "num_predict": max_tokens,
                     "temperature": self._config.temperature,
                 },
             )
@@ -119,7 +128,7 @@ class OllamaClient:
                         chunk.done_reason,
                     )
                     if chunk.done_reason == "length":
-                        log.warning("Resposta cortada no limite de %d tokens", self._config.reply_tokens)
+                        log.warning("Resposta cortada no limite de %d tokens", max_tokens)
                         yield TRUNCATED_NOTICE
 
     @contextmanager

@@ -13,7 +13,7 @@ import re
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 import numpy as np
 
@@ -109,6 +109,13 @@ class UnknownVoiceError(ValueError):
     """O nome em JARVIS_TTS_VOICE não existe no modelo de voz."""
 
 
+class Spoken(NamedTuple):
+    """Até onde a fala chegou, em caracteres do texto recebido desde o último `stop()`."""
+
+    start: int  # começo da frase que estava sendo falada, ou fim da última que terminou
+    end: int  # fim dessa mesma frase
+
+
 class Speaker:
     """Fila de fala em segundo plano: uma linha sintetiza a próxima frase enquanto outra toca.
 
@@ -122,7 +129,7 @@ class Speaker:
         self._texts: queue.Queue = queue.Queue()
         self._audios: queue.Queue = queue.Queue(maxsize=2)
         self._generation = 0
-        self._spoken_chars = 0
+        self._spoken = Spoken(0, 0)
         self._pending = 0
         self._idle = threading.Condition()
         self._closed = False
@@ -138,24 +145,24 @@ class Speaker:
         """Recebe uma parte da resposta. Frases completas entram na fila de fala."""
         splitter = self._splitter
         for sentence in splitter.push(text):
-            self._enqueue(sentence, splitter.consumed)
+            self._enqueue(sentence, splitter.span)
 
     def flush(self) -> None:
         """Fala o que sobrou, ao fim da resposta."""
         splitter = self._splitter
         for sentence in splitter.flush():
-            self._enqueue(sentence, splitter.consumed)
+            self._enqueue(sentence, splitter.span)
 
     def say(self, text: str) -> None:
         self.feed(text)
         self.flush()
 
-    def stop(self) -> int:
-        """Cala a voz. Devolve até que caractere do texto recebido ele chegou a falar."""
+    def stop(self) -> Spoken:
+        """Cala a voz e devolve até onde ela chegou."""
         with self._idle:
             self._generation += 1
             self._splitter = SentenceSplitter()
-            spoken, self._spoken_chars = self._spoken_chars, 0
+            spoken, self._spoken = self._spoken, Spoken(0, 0)
         return spoken
 
     def wait(self, timeout: float | None = None) -> bool:
@@ -168,11 +175,11 @@ class Speaker:
         self._closed = True
         self._texts.put(None)
 
-    def _enqueue(self, sentence: str, end: int) -> None:
+    def _enqueue(self, sentence: str, span: Spoken) -> None:
         with self._idle:
             self._pending += 1
             generation = self._generation
-        self._texts.put((generation, sentence, end))
+        self._texts.put((generation, sentence, span))
 
     def _done(self) -> None:
         with self._idle:
@@ -183,16 +190,16 @@ class Speaker:
         with self._idle:
             return generation == self._generation and not self._closed
 
-    def _start_sentence(self, generation: int, end: int) -> bool:
+    def _mark_spoken(self, generation: int, span: Spoken) -> bool:
         with self._idle:
             if generation != self._generation or self._closed:
                 return False
-            self._spoken_chars = end
+            self._spoken = span
             return True
 
     def _synthesis_loop(self) -> None:
         while (item := self._texts.get()) is not None:
-            generation, sentence, end = item
+            generation, sentence, span = item
             if not self._current(generation):
                 self._done()
                 continue
@@ -202,17 +209,18 @@ class Speaker:
                 log.exception("Falha ao sintetizar uma frase")
                 self._done()
                 continue
-            self._audios.put((generation, audio, self._engine.sample_rate, end))
+            self._audios.put((generation, audio, self._engine.sample_rate, span))
         self._audios.put(None)
 
     def _playback_loop(self) -> None:
         while (item := self._audios.get()) is not None:
-            generation, audio, sample_rate, end = item
+            generation, audio, sample_rate, span = item
             try:
-                if self._start_sentence(generation, end):
+                if self._mark_spoken(generation, span):
                     # Cada frase pergunta se ainda vale: um stop() nunca se perde, nem se chegar
                     # no instante em que ela começa a tocar.
                     self._player.play(audio, sample_rate, lambda: self._current(generation))
+                    self._mark_spoken(generation, Spoken(span.end, span.end))
             except Exception:
                 log.exception("Falha ao tocar o áudio")
             finally:
@@ -234,15 +242,18 @@ class SentenceSplitter:
 
     def __init__(self):
         self._buffer = ""
-        self.consumed = 0  # caracteres já entregues em frases
+        self.span = Spoken(0, 0)  # onde a última frase entregue começa e termina no texto
 
     def push(self, text: str) -> Iterator[str]:
-        self._buffer += text
-        while (match := self._BOUNDARY.search(self._buffer)) or (match := self._long_clause()):
-            sentence, self._buffer = self._buffer[: match.end()], self._buffer[match.end() :]
-            self.consumed += len(sentence)
-            if cleaned := clean_for_speech(sentence):
-                yield cleaned
+        # Palavra por palavra: um texto que chega inteiro é dividido como se o modelo o escrevesse,
+        # e uma frase longa também sai em partes.
+        for word in re.findall(r"\S+\s*|\s+", text):
+            self._buffer += word
+            while (match := self._BOUNDARY.search(self._buffer)) or (match := self._long_clause()):
+                sentence, self._buffer = self._buffer[: match.end()], self._buffer[match.end() :]
+                self.span = Spoken(self.span.end, self.span.end + len(sentence))
+                if cleaned := clean_for_speech(sentence):
+                    yield cleaned
 
     def _long_clause(self) -> re.Match | None:
         if len(self._buffer) < self.LONG_SENTENCE:
@@ -252,7 +263,7 @@ class SentenceSplitter:
 
     def flush(self) -> Iterator[str]:
         sentence, self._buffer = self._buffer, ""
-        self.consumed += len(sentence)
+        self.span = Spoken(self.span.end, self.span.end + len(sentence))
         if cleaned := clean_for_speech(sentence):
             yield cleaned
 

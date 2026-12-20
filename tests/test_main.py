@@ -3,6 +3,7 @@ from pathlib import Path
 
 from ai.ollama_client import OllamaError
 from core.main import reply
+from voice.tts import Spoken
 
 LOG_FILE = Path("data/logs/jarvis.log")
 
@@ -10,10 +11,14 @@ LOG_FILE = Path("data/logs/jarvis.log")
 class FailingAssistant:
     def __init__(self, error):
         self.error = error
+        self.paused_at = []
 
     def ask(self, text):
         yield "Um mo"
         raise self.error
+
+    def pause_reply(self, resume_at):
+        self.paused_at.append(resume_at)
 
 
 def test_unexpected_error_is_logged_and_does_not_crash(capsys, caplog):
@@ -48,6 +53,7 @@ class RecordingSpeaker:
 
     def stop(self):
         self.events.append(("stop",))
+        return Spoken(5, 12)
 
 
 class ScriptedAssistant:
@@ -79,9 +85,11 @@ def test_cancelled_reply_stops_writing_and_speaking(capsys):
 def test_interrupted_reply_also_stops_speaking():
     speaker = RecordingSpeaker()
 
-    reply(FailingAssistant(KeyboardInterrupt()), "Olá", LOG_FILE, speaker)
+    assistant = FailingAssistant(KeyboardInterrupt())
+    reply(assistant, "Olá", LOG_FILE, speaker)
 
-    assert speaker.events == [("stop",), ("feed", "Um mo"), ("stop",)]
+    assert speaker.events[:3] == [("stop",), ("feed", "Um mo"), ("stop",)]
+    assert assistant.paused_at == [5]  # um "continue" retoma daí
 
 
 def test_warm_up_errors_never_reach_the_user(capsys, caplog):
