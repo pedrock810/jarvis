@@ -138,7 +138,7 @@ def test_invalid_host():
         OllamaClient(Config(ollama_host="http://127.0.0.1:abc"))
 
 
-def test_warm_up_uses_the_real_context_and_tools_but_generates_one_token(caplog):
+def test_warm_up_uses_the_real_context_and_tools_but_generates_only_a_few_tokens(caplog):
     caplog.set_level(logging.INFO)
     sent = {}
 
@@ -150,7 +150,7 @@ def test_warm_up_uses_the_real_context_and_tools_but_generates_one_token(caplog)
     assert client_for(handler, context_tokens=8192).warm_up(QUESTION, tools) is True
 
     assert sent["options"]["num_ctx"] == 8192
-    assert sent["options"]["num_predict"] == 1
+    assert 1 < sent["options"]["num_predict"] < 20  # com 1, a geração em si não é aquecida
     assert sent["stream"] is False
     assert [t["function"]["name"] for t in sent["tools"]] == ["calculate"]
     assert "Modelo aquecido" in caplog.text

@@ -15,6 +15,8 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -29,6 +31,16 @@ SAMPLE_RATE = 16_000
 FRAME_SAMPLES = 512  # 32 ms, o tamanho de quadro do Silero VAD
 FRAME_MS = FRAME_SAMPLES * 1000 // SAMPLE_RATE
 
+# Exemplos de conversa: ajudam o Whisper no nome e nas falas rápidas ou baixas. As frases sem o
+# nome são tão importantes quanto as outras: sem elas, "já vi isso" e "já vou" viravam "Jarvis".
+CONTEXT = (
+    "Vou sair agora. Já vi isso. Jarvis, que horas são? Já vou! Está bem, obrigado. Jarvis, me ajuda."
+)
+# Confiança média mínima (log-probabilidade) para aceitar uma transcrição.
+MIN_CONFIDENCE = -0.6
+# Acima disso o texto é a mesma palavra repetida, que o Whisper às vezes escreve para o silêncio.
+MAX_COMPRESSION = 2.4
+
 # Frases que o Whisper costuma "ouvir" em ruído ou silêncio, herdadas das legendas de treino.
 _HALLUCINATIONS = {
     "legendas pela comunidade amara.org",
@@ -39,14 +51,22 @@ _HALLUCINATIONS = {
 }
 
 
+@dataclass(frozen=True)
+class Transcription:
+    text: str
+    clear: bool = True  # False se o reconhecimento não teve confiança no que escreveu
+
+
 class Transcriber(Protocol):
-    def transcribe(self, audio: np.ndarray) -> str: ...
+    def transcribe(self, audio: np.ndarray) -> Transcription: ...
 
 
 class FrameSource(Protocol):
     def __enter__(self) -> "FrameSource": ...
 
     def __exit__(self, *exc) -> None: ...
+
+    def kept_open(self) -> AbstractContextManager[None]: ...
 
     def frames(self) -> Iterator[np.ndarray]: ...
 
@@ -97,7 +117,7 @@ class UtteranceSegmenter:
         silence_ms: int = 800,
         min_speech_ms: int = 250,
         max_seconds: float = 30.0,
-        preroll_ms: int = 300,
+        preroll_ms: int = 800,  # o detector às vezes só percebe a fala depois do "Jarvis"
     ):
         self.threshold = threshold
         self._release = max(threshold - 0.15, 0.05)  # histerese, como recomenda o Silero
@@ -147,7 +167,18 @@ class UtteranceSegmenter:
 
 
 class Microphone:
-    """Lê o microfone a 16 kHz, mono, em quadros de 512 amostras."""
+    """Lê o microfone a 16 kHz, mono, em quadros de 512 amostras.
+
+    `with microphone` escuta. Dentro de `with microphone.kept_open()`, o dispositivo continua
+    aberto entre uma escuta e outra, e o áudio do intervalo é descartado: um headset sem fio
+    leva cerca de 0,7 s para acordar a cada abertura, e o começo da fala se perderia.
+    """
+
+    MAX_SILENT_WAITS = 10  # de 0,5 s cada
+    # Um microfone dormindo entrega silêncio digital, bem abaixo do ruído de qualquer ambiente.
+    AWAKE_LEVEL = 1e-4  # -80 dB
+    WAKE_MIN_FRAMES = math.ceil(300 / FRAME_MS)  # ao abrir, um estalo pode parecer som
+    WAKE_MAX_FRAMES = math.ceil(1500 / FRAME_MS)
 
     def __init__(self, device: str | None = None):
         import sounddevice
@@ -158,11 +189,48 @@ class Microphone:
         sounddevice.check_input_settings(device=self._device, samplerate=SAMPLE_RATE, channels=1, dtype="float32")
         self._queue: queue.Queue = queue.Queue(maxsize=500)  # cerca de 16 s de áudio
         self._stream = None
+        self._kept_open = False
+        self._listening = False
         self._overflowed = False
 
+    @contextmanager
+    def kept_open(self) -> Iterator[None]:
+        self._open()
+        self._kept_open = True
+        try:
+            yield
+        finally:
+            self._kept_open = False
+            self._close()
+
     def __enter__(self) -> "Microphone":
-        while not self._queue.empty():
-            self._queue.get_nowait()
+        if self._stream is None:
+            self._open()
+        self._clear()
+        self._listening = True
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._listening = False
+        if not self._kept_open:
+            self._close()
+
+    def frames(self) -> Iterator[np.ndarray]:
+        silent_waits = 0
+        while self._stream is not None:
+            try:
+                frame = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                # Mesmo em silêncio os quadros chegam: sem nenhum, o microfone foi desconectado.
+                silent_waits += 1
+                if silent_waits >= self.MAX_SILENT_WAITS:
+                    raise OSError("o microfone parou de enviar áudio") from None
+                continue
+            silent_waits = 0
+            yield frame
+
+    def _open(self) -> None:
+        self._clear()
         self._stream = self._sd.InputStream(
             samplerate=SAMPLE_RATE,
             blocksize=FRAME_SAMPLES,
@@ -171,21 +239,34 @@ class Microphone:
             device=self._device,
             callback=self._callback,
         )
-        self._stream.start()
-        return self
+        try:
+            self._listening = True
+            self._stream.start()
+            self._wait_until_awake()
+        except BaseException:
+            self._close()
+            raise
+        finally:
+            self._listening = False
 
-    def __exit__(self, *exc) -> None:
-        self._stream.close()
-        self._stream = None
+    def _wait_until_awake(self) -> None:
+        for count, frame in enumerate(self.frames(), start=1):
+            awake = np.sqrt(np.mean(np.square(frame))) > self.AWAKE_LEVEL
+            if (awake and count >= self.WAKE_MIN_FRAMES) or count >= self.WAKE_MAX_FRAMES:
+                return
 
-    def frames(self) -> Iterator[np.ndarray]:
-        while self._stream is not None:
-            try:
-                yield self._queue.get(timeout=0.5)
-            except queue.Empty:
-                continue
+    def _close(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            stream.close()
+
+    def _clear(self) -> None:
+        while not self._queue.empty():
+            self._queue.get_nowait()
 
     def _callback(self, indata, frames, time_info, status) -> None:
+        if not self._listening:
+            return
         try:
             self._queue.put_nowait(indata[:, 0].copy())
         except queue.Full:
@@ -207,17 +288,25 @@ class WhisperTranscriber:
         # Carregado pela pasta: sem isso, o faster-whisper consulta a internet a cada início.
         self._model = WhisperModel(path, device="cpu", compute_type="int8")
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe(self, audio: np.ndarray) -> Transcription:
         segments, _ = self._model.transcribe(
             audio,
             language="pt",
             beam_size=5,
-            hotwords="Jarvis",
+            initial_prompt=CONTEXT,
             condition_on_previous_text=False,
+            # Sem novas tentativas: com pouca confiança, o Whisper sorteia palavras até "ouvir" algo.
+            temperature=0.0,
         )
-        texts = [s.text.strip() for s in segments if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]
-        text = " ".join(t for t in texts if t)
-        return "" if text.lower().strip(" .!") in _HALLUCINATIONS else text
+        kept = [s for s in segments if s.text.strip() and not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)]
+        text = " ".join(s.text.strip() for s in kept)
+        if text.lower().strip(" .!") in _HALLUCINATIONS:
+            return Transcription("")
+        return Transcription(text, clear=all(map(_is_clear, kept)))
+
+
+def _is_clear(segment) -> bool:
+    return segment.avg_logprob >= MIN_CONFIDENCE and segment.compression_ratio <= MAX_COMPRESSION
 
 
 def _local_model_path(model: str, root: Path, on_download: Callable[[str], None]) -> str:
@@ -238,8 +327,27 @@ def _local_model_path(model: str, root: Path, on_download: Callable[[str], None]
         ) from error
 
 
+@dataclass(frozen=True)
+class Heard:
+    """Uma fala transcrita. O registro no log fica a cargo de quem a usa, e nunca inclui o texto."""
+
+    text: str
+    clear: bool
+    audio_seconds: float
+    transcription_seconds: float
+
+    def log(self) -> None:
+        log.info(
+            "Fala transcrita: segundos_audio=%.1f segundos_transcricao=%.2f caracteres=%d clara=%s",
+            self.audio_seconds,
+            self.transcription_seconds,
+            len(self.text),
+            "sim" if self.clear else "não",
+        )
+
+
 class SpeechInput:
-    """Ouve uma fala pelo microfone e devolve o texto."""
+    """Ouve falas pelo microfone e devolve o texto delas."""
 
     def __init__(
         self,
@@ -254,36 +362,49 @@ class SpeechInput:
         self._threshold = threshold
         self._lock = threading.Lock()
 
-    def listen_once(self, timeout: float = 8.0) -> str:
+    def microphone_open(self) -> AbstractContextManager[None]:
+        """Mantém o microfone aberto entre uma escuta e outra."""
+        return self._microphone.kept_open()
+
+    def listen_once(self, timeout: float = 8.0, on_ready: Callable[[], None] = lambda: None) -> str:
         """Espera alguém começar a falar (até `timeout` segundos) e transcreve a fala.
 
-        Devolve "" se ninguém falou ou se não deu para entender.
+        Chama `on_ready` quando o microfone já está captando. Devolve "" se ninguém falou ou
+        se não deu para entender.
+        """
+        with closing(self.utterances(timeout, on_ready)) as utterances:
+            for heard in utterances:
+                heard.log()
+                return heard.text if heard.clear else ""
+        return ""
+
+    def utterances(
+        self, timeout: float | None = None, on_ready: Callable[[], None] = lambda: None
+    ) -> Iterator[Heard]:
+        """Transcreve uma fala após a outra, com o microfone aberto.
+
+        Termina depois de `timeout` segundos sem ninguém falando (None espera para sempre).
+        O que for dito durante uma transcrição fica na fila do microfone e não se perde.
         """
         with self._lock, self._microphone as microphone:
             if hasattr(self._vad, "reset"):
                 self._vad.reset()
             segmenter = UtteranceSegmenter(self._threshold)
             waited = 0.0
+            on_ready()
             for frame in microphone.frames():
                 utterance = segmenter.push(frame, self._vad(frame))
                 if utterance is not None:
-                    return self._transcribe(utterance)
-                if not segmenter.active:
+                    yield self._transcribe(utterance)
+                elif not segmenter.active and timeout is not None:
                     waited += FRAME_MS / 1000
                     if waited >= timeout:
-                        return ""
-        return ""
+                        return
 
-    def _transcribe(self, audio: np.ndarray) -> str:
+    def _transcribe(self, audio: np.ndarray) -> Heard:
         started = time.monotonic()
-        text = self._transcriber.transcribe(audio)
-        log.info(
-            "Fala transcrita: segundos_audio=%.1f segundos_transcricao=%.2f caracteres=%d",
-            len(audio) / SAMPLE_RATE,
-            time.monotonic() - started,
-            len(text),
-        )
-        return text
+        result = self._transcriber.transcribe(audio)
+        return Heard(result.text, result.clear, len(audio) / SAMPLE_RATE, time.monotonic() - started)
 
 
 def start_speech_input(config) -> SpeechInput | None:

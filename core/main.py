@@ -1,5 +1,6 @@
-"""Conversa com o JARVIS no terminal. Uso: python -m core.main"""
+"""Conversa com o JARVIS no terminal, ou só por voz. Uso: python -m core.main [--voz]"""
 
+import argparse
 import logging
 import sys
 import threading
@@ -11,6 +12,7 @@ from core.assistant import Assistant
 from core.config import ConfigError, load_config
 from core.log import setup_logging
 from core.tools import ToolRegistry
+from voice.listener import WakeListener
 from voice.stt import SpeechInput, start_speech_input
 from voice.tts import Speaker, start_speaker
 
@@ -25,10 +27,19 @@ HELP = """\
 Ctrl+C   interrompe uma resposta ou a fala"""
 
 
-def main() -> int:
+ACKNOWLEDGEMENT = "Pois não, Senhor?"
+NOT_UNDERSTOOD = "Não entendi, Senhor. Pode repetir?"
+MAX_REPEATS = 2  # quantas vezes ele pede para repetir antes de voltar a esperar o nome
+
+
+def main(arguments: list[str] | None = None) -> int:
     # Garante os acentos mesmo quando a entrada ou a saída é redirecionada.
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
+
+    parser = argparse.ArgumentParser(prog="python -m core.main", description="JARVIS, o seu assistente pessoal.")
+    parser.add_argument("--voz", action="store_true", help='modo mãos-livres: chame "JARVIS" e fale')
+    options = parser.parse_args(arguments)
 
     try:
         config = load_config()
@@ -53,10 +64,23 @@ def main() -> int:
 
     assistant = Assistant(config, client, ToolRegistry([calculator.TOOL, *dates.TOOLS]))
     # Aquece o modelo enquanto a voz carrega e o usuário digita a primeira pergunta.
-    threading.Thread(target=warm_up, args=(assistant,), name="aquecimento", daemon=True).start()
-    speaker = start_speaker(config) if config.voice_enabled else None
+    warming = threading.Thread(target=warm_up, args=(assistant,), name="aquecimento", daemon=True)
+    warming.start()
+    speaker = start_speaker(config) if config.voice_enabled or options.voz else None
     speaking = speaker is not None
     speech_input: SpeechInput | None = None
+
+    if options.voz:
+        if speech_input := start_speech_input(config):
+            if not wait_until_warm(warming):
+                return 1
+            hands_free(assistant, WakeListener(speech_input), config.log_file, speaker)
+            if speaker:
+                speaker.close()
+            log.info("JARVIS encerrado")
+            return 0
+        print("Sem a escuta, sigo no modo de texto.")
+
     print(f"JARVIS pronto ({config.model}). Digite /ajuda para ver os comandos.")
 
     while True:
@@ -110,6 +134,75 @@ def main() -> int:
     return 0
 
 
+def wait_until_warm(warming: threading.Thread) -> bool:
+    """Por voz, "pronto" tem que ser verdade: espera o modelo aquecer. False se o usuário desistir."""
+    try:
+        if warming.is_alive():
+            print("Preparando o modelo. Logo depois de ligar o PC, pode levar mais de um minuto...", flush=True)
+        while warming.is_alive():
+            warming.join(timeout=0.2)  # espera curta, para o Ctrl+C funcionar no Windows
+    except KeyboardInterrupt:
+        print()
+        return False
+    return True
+
+
+def hands_free(assistant: Assistant, listener: WakeListener, log_file: Path, speaker: Speaker | None = None) -> None:
+    """Conversa só por voz, até um Ctrl+C durante a espera ou um erro no microfone."""
+    try:
+        with listener.microphone_open():
+            print('JARVIS pronto. Diga "JARVIS" e o seu pedido. Ctrl+C encerra.', flush=True)
+            while True:
+                if request := next_request(listener, speaker):
+                    print(f"\nVocê (voz): {request}")
+                    reply(assistant, request, log_file, speaker)
+                    finish_speaking(speaker)
+    except KeyboardInterrupt:
+        print()
+    except Exception:
+        log.exception("Erro inesperado ao ouvir")
+        print("Não consegui ouvir pelo microfone. Os detalhes ficaram no log.", file=sys.stderr)
+
+
+def next_request(listener: WakeListener, speaker: Speaker | None = None) -> str | None:
+    """Espera ser chamado e devolve o pedido. None se, depois do chamado, ele não veio.
+
+    Só com o nome, ou com uma fala confusa, o JARVIS pergunta e espera de novo. O que não foi
+    entendido não vai para o modelo nem para o histórico, onde atrapalharia o resto da conversa.
+    """
+    request = listener.wait_for_request()
+    repeats = 0
+    while request and not (request.text and request.clear):
+        if request.clear:
+            say(ACKNOWLEDGEMENT, speaker)
+        elif repeats < MAX_REPEATS:
+            say(NOT_UNDERSTOOD, speaker)
+            repeats += 1
+        else:
+            return None
+        request = listener.wait_for_follow_up()
+    return request.text if request else None
+
+
+def say(text: str, speaker: Speaker | None) -> None:
+    print(f"\nJARVIS: {text}", flush=True)
+    if speaker:
+        speaker.say(text)
+    finish_speaking(speaker)
+
+
+def finish_speaking(speaker: Speaker | None) -> None:
+    """Espera a fala terminar, para o microfone não ouvir o próprio JARVIS. Ctrl+C a interrompe."""
+    if speaker is None:
+        return
+    try:
+        # Em espera curta: no Windows, uma espera longa não deixa o Ctrl+C passar.
+        while not speaker.wait(timeout=0.2):
+            pass
+    except KeyboardInterrupt:
+        speaker.stop()
+
+
 def reply(assistant: Assistant, text: str, log_file: Path, speaker: Speaker | None = None) -> None:
     if speaker:
         speaker.stop()  # uma nova pergunta substitui o que ainda estava sendo falado
@@ -146,9 +239,8 @@ def hear(speech_input: SpeechInput, speaker: Speaker | None = None) -> str | Non
     """Ouve uma pergunta pelo microfone e mostra o que foi entendido."""
     if speaker:
         speaker.stop()  # para o microfone não ouvir a própria voz do JARVIS
-    print("Ouvindo... pode falar.", flush=True)
     try:
-        text = speech_input.listen_once()
+        text = speech_input.listen_once(on_ready=lambda: print("Ouvindo... pode falar.", flush=True))
     except KeyboardInterrupt:
         print("(escuta cancelada)")
         return None
@@ -157,7 +249,7 @@ def hear(speech_input: SpeechInput, speaker: Speaker | None = None) -> str | Non
         print("Não consegui ouvir pelo microfone. Os detalhes ficaram no log.", file=sys.stderr)
         return None
     if not text:
-        print("Não ouvi nada. Tente de novo com /falar.")
+        print("Não ouvi ou não entendi. Tente de novo com /falar.")
         return None
     print(f"\nVocê (voz): {text}")
     return text

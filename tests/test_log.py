@@ -31,8 +31,10 @@ def test_writes_to_log_file_at_configured_level(tmp_path, restore_logging):
     assert "não deve aparecer" not in content
 
 
-def test_network_libraries_only_log_warnings(tmp_path, restore_logging):
+def test_noisy_libraries_only_log_warnings(tmp_path, restore_logging):
     setup_logging(Config(log_file=tmp_path / "jarvis.log", log_level="DEBUG"))
 
     assert logging.getLogger("httpx").getEffectiveLevel() == logging.WARNING
     assert logging.getLogger("httpcore").getEffectiveLevel() == logging.WARNING
+    # Registrava cada fala ouvida, mesmo as que não eram para o JARVIS.
+    assert logging.getLogger("faster_whisper").getEffectiveLevel() == logging.WARNING

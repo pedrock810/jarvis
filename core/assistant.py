@@ -93,8 +93,11 @@ class Assistant:
             # para perguntas como "Que horas são?" (#28).
             + (f"\nCumprimento certo para esta hora: {greeting_for(now.hour)}." if is_greeting(question.content) else ""),
         )
+        # Repetida perto da pergunta: só no começo, com uma conversa confusa no meio (uma fala mal
+        # transcrita, por exemplo), o modelo respondia "qual horário?" a "que horas são?".
+        clock = Message(Role.SYSTEM, f"Agora são {now:%H:%M}.")
         budget = self._config.context_tokens - self._config.reply_tokens
-        budget -= _estimate_tokens(system) + _estimate_tokens(question)
+        budget -= sum(map(_estimate_tokens, (system, clock, question)))
         if self._tools:
             budget -= len(json.dumps(self._tools.schemas(), ensure_ascii=False)) // 3
 
@@ -102,7 +105,8 @@ class Assistant:
         used = sum(map(_estimate_tokens, self.history))
         while self._turns and used > budget:
             used -= sum(map(_estimate_tokens, self._turns.pop(0)))
-        return [system, *self.history, question]
+        history = self.history
+        return [system, *history, clock, question] if history else [system, question]
 
 
 def is_greeting(text: str) -> bool:

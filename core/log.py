@@ -26,6 +26,7 @@ def setup_logging(config: Config) -> None:
     root.addHandler(handler)
     root.setLevel(config.log_level)
 
-    # As bibliotecas de rede registram cada requisição; só os avisos delas interessam.
-    for noisy in ("httpx", "httpcore"):
+    # As bibliotecas de rede registram cada requisição, e a do Whisper, a hora e a duração de
+    # cada fala ouvida, mesmo das que não são para o JARVIS. Só os avisos delas interessam.
+    for noisy in ("httpx", "httpcore", "faster_whisper"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
