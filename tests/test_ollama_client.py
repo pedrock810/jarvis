@@ -76,6 +76,25 @@ def test_sends_model_options_and_messages():
     assert sent["model"] == "qwen3:8b"
     assert sent["messages"] == [{"role": "user", "content": "Qual é o meu segredo?"}]
     assert sent["options"] == {"num_ctx": 2048, "num_predict": 512, "temperature": 0.3}
+
+    list(client_for(handler, context_tokens=2048).chat(QUESTION, max_tokens=300))
+
+    assert sent["options"]["num_predict"] == 300
+
+
+def test_reply_written_so_far_is_continued_as_an_answer_and_not_as_thinking():
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, content=ndjson(chunk(" e fim.", done=True)))
+
+    so_far = Message(Role.ASSISTANT, "Era uma vez")
+    list(client_for(handler).chat([*QUESTION, so_far]))
+    assert sent["messages"][-1]["content"] == "<think>\n\n</think>\n\nEra uma vez"
+
+    list(client_for(handler).chat(QUESTION))
+    assert sent["messages"] == [{"role": "user", "content": "Qual é o meu segredo?"}]
     assert sent["think"] is False
 
 

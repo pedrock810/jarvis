@@ -11,9 +11,9 @@ import logging
 import queue
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 import numpy as np
 
@@ -32,11 +32,9 @@ class SpeechEngine(Protocol):
 
 
 class AudioPlayer(Protocol):
-    def play(self, audio: np.ndarray, sample_rate: int) -> None:
-        """Toca o áudio e só volta quando terminar ou for interrompido."""
+    def play(self, audio: np.ndarray, sample_rate: int, keep_playing: Callable[[], bool]) -> None:
+        """Toca o áudio e só volta quando terminar, ou logo depois de `keep_playing` dizer não."""
         ...
-
-    def stop(self) -> None: ...
 
 
 class KokoroEngine:
@@ -59,7 +57,7 @@ class KokoroEngine:
 
 
 class SoundDevicePlayer:
-    """Toca o áudio em blocos pequenos, para que `stop()` interrompa quase na hora."""
+    """Toca o áudio em blocos pequenos, para que uma interrupção valha quase na hora."""
 
     BLOCK_FRAMES = 2048
 
@@ -70,20 +68,15 @@ class SoundDevicePlayer:
         self._device = find_device(sounddevice, device, "output")
         # Falha já na partida, e não na primeira frase, se não houver saída de áudio.
         sounddevice.check_output_settings(device=self._device, samplerate=sample_rate, channels=1, dtype="float32")
-        self._stopped = threading.Event()
 
-    def play(self, audio: np.ndarray, sample_rate: int) -> None:
-        self._stopped.clear()
+    def play(self, audio: np.ndarray, sample_rate: int, keep_playing: Callable[[], bool]) -> None:
         data = np.ascontiguousarray(audio, dtype=np.float32).reshape(-1, 1)
         with self._sd.OutputStream(samplerate=sample_rate, channels=1, dtype="float32", device=self._device) as stream:
             for start in range(0, len(data), self.BLOCK_FRAMES):
-                if self._stopped.is_set():
+                if not keep_playing():
                     stream.abort()  # descarta o que já estava no buffer da placa de som
                     return
                 stream.write(data[start : start + self.BLOCK_FRAMES])
-
-    def stop(self) -> None:
-        self._stopped.set()
 
 
 def start_speaker(config) -> "Speaker | None":
@@ -116,6 +109,13 @@ class UnknownVoiceError(ValueError):
     """O nome em JARVIS_TTS_VOICE não existe no modelo de voz."""
 
 
+class Spoken(NamedTuple):
+    """Até onde a fala chegou, em caracteres do texto recebido desde o último `stop()`."""
+
+    start: int  # começo da frase que estava sendo falada, ou fim da última que terminou
+    end: int  # fim dessa mesma frase
+
+
 class Speaker:
     """Fila de fala em segundo plano: uma linha sintetiza a próxima frase enquanto outra toca.
 
@@ -129,6 +129,7 @@ class Speaker:
         self._texts: queue.Queue = queue.Queue()
         self._audios: queue.Queue = queue.Queue(maxsize=2)
         self._generation = 0
+        self._spoken = Spoken(0, 0)
         self._pending = 0
         self._idle = threading.Condition()
         self._closed = False
@@ -142,23 +143,27 @@ class Speaker:
 
     def feed(self, text: str) -> None:
         """Recebe uma parte da resposta. Frases completas entram na fila de fala."""
-        for sentence in self._splitter.push(text):
-            self._enqueue(sentence)
+        splitter = self._splitter
+        for sentence in splitter.push(text):
+            self._enqueue(sentence, splitter.span)
 
     def flush(self) -> None:
         """Fala o que sobrou, ao fim da resposta."""
-        for sentence in self._splitter.flush():
-            self._enqueue(sentence)
+        splitter = self._splitter
+        for sentence in splitter.flush():
+            self._enqueue(sentence, splitter.span)
 
     def say(self, text: str) -> None:
         self.feed(text)
         self.flush()
 
-    def stop(self) -> None:
+    def stop(self) -> Spoken:
+        """Cala a voz e devolve até onde ela chegou."""
         with self._idle:
             self._generation += 1
             self._splitter = SentenceSplitter()
-        self._player.stop()
+            spoken, self._spoken = self._spoken, Spoken(0, 0)
+        return spoken
 
     def wait(self, timeout: float | None = None) -> bool:
         """Espera terminar de falar. Devolve False se o tempo acabar antes."""
@@ -170,11 +175,11 @@ class Speaker:
         self._closed = True
         self._texts.put(None)
 
-    def _enqueue(self, sentence: str) -> None:
+    def _enqueue(self, sentence: str, span: Spoken) -> None:
         with self._idle:
             self._pending += 1
             generation = self._generation
-        self._texts.put((generation, sentence))
+        self._texts.put((generation, sentence, span))
 
     def _done(self) -> None:
         with self._idle:
@@ -185,9 +190,16 @@ class Speaker:
         with self._idle:
             return generation == self._generation and not self._closed
 
+    def _mark_spoken(self, generation: int, span: Spoken) -> bool:
+        with self._idle:
+            if generation != self._generation or self._closed:
+                return False
+            self._spoken = span
+            return True
+
     def _synthesis_loop(self) -> None:
         while (item := self._texts.get()) is not None:
-            generation, sentence = item
+            generation, sentence, span = item
             if not self._current(generation):
                 self._done()
                 continue
@@ -197,15 +209,18 @@ class Speaker:
                 log.exception("Falha ao sintetizar uma frase")
                 self._done()
                 continue
-            self._audios.put((generation, audio, self._engine.sample_rate))
+            self._audios.put((generation, audio, self._engine.sample_rate, span))
         self._audios.put(None)
 
     def _playback_loop(self) -> None:
         while (item := self._audios.get()) is not None:
-            generation, audio, sample_rate = item
+            generation, audio, sample_rate, span = item
             try:
-                if self._current(generation):
-                    self._player.play(audio, sample_rate)
+                if self._mark_spoken(generation, span):
+                    # Cada frase pergunta se ainda vale: um stop() nunca se perde, nem se chegar
+                    # no instante em que ela começa a tocar.
+                    self._player.play(audio, sample_rate, lambda: self._current(generation))
+                    self._mark_spoken(generation, Spoken(span.end, span.end))
             except Exception:
                 log.exception("Falha ao tocar o áudio")
             finally:
@@ -227,13 +242,18 @@ class SentenceSplitter:
 
     def __init__(self):
         self._buffer = ""
+        self.span = Spoken(0, 0)  # onde a última frase entregue começa e termina no texto
 
     def push(self, text: str) -> Iterator[str]:
-        self._buffer += text
-        while (match := self._BOUNDARY.search(self._buffer)) or (match := self._long_clause()):
-            sentence, self._buffer = self._buffer[: match.end()], self._buffer[match.end() :]
-            if cleaned := clean_for_speech(sentence):
-                yield cleaned
+        # Palavra por palavra: um texto que chega inteiro é dividido como se o modelo o escrevesse,
+        # e uma frase longa também sai em partes.
+        for word in re.findall(r"\S+\s*|\s+", text):
+            self._buffer += word
+            while (match := self._BOUNDARY.search(self._buffer)) or (match := self._long_clause()):
+                sentence, self._buffer = self._buffer[: match.end()], self._buffer[match.end() :]
+                self.span = Spoken(self.span.end, self.span.end + len(sentence))
+                if cleaned := clean_for_speech(sentence):
+                    yield cleaned
 
     def _long_clause(self) -> re.Match | None:
         if len(self._buffer) < self.LONG_SENTENCE:
@@ -243,6 +263,7 @@ class SentenceSplitter:
 
     def flush(self) -> Iterator[str]:
         sentence, self._buffer = self._buffer, ""
+        self.span = Spoken(self.span.end, self.span.end + len(sentence))
         if cleaned := clean_for_speech(sentence):
             yield cleaned
 

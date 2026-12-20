@@ -1,12 +1,14 @@
 """Fala: divisão em frases, limpeza do texto e fila de fala, com motor e saída simulados."""
 
 import logging
+import re
 import threading
+import time
 
 import numpy as np
 import pytest
 
-from voice.tts import SentenceSplitter, Speaker, clean_for_speech
+from voice.tts import SentenceSplitter, SoundDevicePlayer, Speaker, clean_for_speech
 
 
 def split(*parts):
@@ -29,6 +31,17 @@ def test_dots_inside_numbers_do_not_end_a_sentence():
 
     assert sentences == ["Resulta em 385.270.083, Senhor."]
     assert rest == ["E 3.5 também."]
+
+
+def test_text_that_comes_all_at_once_is_split_like_streamed_text():
+    text = (
+        "Ele funciona com base no princípio da combustão, que é a reação química entre um combustível e o oxigênio, "
+        "liberando calor, que empurra o pistão para baixo. Depois, tudo recomeça.\n\n1. **Admissão**: o ar entra."
+    )
+    streamed, rest = split(*re.findall(r"\S+\s*", text))
+
+    assert split(text) == (streamed, rest)
+    assert all(len(sentence) <= 110 for sentence in streamed)
 
 
 def test_line_breaks_and_other_endings_split_sentences():
@@ -106,24 +119,21 @@ class FakeEngine:
 
 
 class FakePlayer:
-    """Registra o que tocou. Com `hold`, cada frase espera a liberação, como um áudio longo."""
+    """Registra o que tocou. Com `hold`, cada frase dura até ser interrompida, como um áudio longo."""
 
     def __init__(self, hold=False):
         self.played = []
         self.rates = []
         self.hold = hold
         self.started = threading.Event()
-        self.release = threading.Event()
 
-    def play(self, audio, sample_rate):
+    def play(self, audio, sample_rate, keep_playing):
         self.played.append(int(audio[0]))
         self.rates.append(sample_rate)
         self.started.set()
-        if self.hold:
-            self.release.wait(timeout=5)
-
-    def stop(self):
-        self.release.set()
+        deadline = time.monotonic() + 5
+        while self.hold and keep_playing() and time.monotonic() < deadline:
+            time.sleep(0.001)
 
 
 def test_speaker_plays_sentences_in_order():
@@ -186,11 +196,11 @@ def test_synthesis_failure_skips_only_that_sentence(caplog):
 
 def test_playback_failure_does_not_stop_the_speaker(caplog):
     class BrokenOncePlayer(FakePlayer):
-        def play(self, audio, sample_rate):
+        def play(self, audio, sample_rate, keep_playing):
             if not self.played:
                 self.played.append(None)
                 raise OSError("dispositivo sumiu")
-            super().play(audio, sample_rate)
+            super().play(audio, sample_rate, keep_playing)
 
     player = BrokenOncePlayer()
     speaker = Speaker(FakeEngine(), player)
@@ -201,6 +211,98 @@ def test_playback_failure_does_not_stop_the_speaker(caplog):
     assert player.played == [None, len("Duas.")]
     assert "Falha ao tocar o áudio" in caplog.text
     speaker.close()
+
+
+def test_stop_is_not_lost_when_a_sentence_is_just_starting():
+    """O stop() chega depois de a frase ser liberada e antes de o primeiro bloco tocar."""
+
+    class StoppedAtTheStart(FakePlayer):
+        def play(self, audio, sample_rate, keep_playing):
+            speaker.stop()
+            self.played.append(keep_playing())
+
+    player = StoppedAtTheStart()
+    speaker = Speaker(FakeEngine(), player)
+
+    speaker.say("Uma.")
+
+    assert speaker.wait(timeout=5)
+    assert player.played == [False]
+    speaker.close()
+
+
+def test_stop_tells_how_much_of_the_text_was_spoken():
+    player = FakePlayer(hold=True)
+    speaker = Speaker(FakeEngine(), player)
+    text = "**Primeira** frase. Segunda frase. Terceira."
+
+    speaker.say(text)
+    assert player.started.wait(timeout=5)
+
+    start, end = speaker.stop()
+    assert text[start:end] == "**Primeira** frase. "
+    assert speaker.stop() == (0, 0)  # já contado
+    speaker.close()
+
+
+def test_stop_tells_where_the_cut_sentence_began():
+    class HoldsTheSecond(FakePlayer):
+        def play(self, audio, sample_rate, keep_playing):
+            self.hold = len(self.played) == 1
+            if self.hold:
+                second.set()
+            super().play(audio, sample_rate, keep_playing)
+
+    second = threading.Event()
+    speaker = Speaker(FakeEngine(), HoldsTheSecond())
+    text = "Primeira.\n\n2. **Segunda** frase. Terceira."
+
+    speaker.say(text)
+    assert second.wait(timeout=5)
+
+    assert text[speaker.stop().start :] == "2. **Segunda** frase. Terceira."
+    speaker.close()
+
+
+def test_a_sentence_heard_to_the_end_is_not_repeated():
+    speaker = Speaker(FakeEngine(), FakePlayer())
+
+    speaker.feed("Primeira frase. Segunda fra")
+    assert speaker.wait(timeout=5)
+
+    assert speaker.stop() == (16, 16)
+    speaker.close()
+
+
+def test_sound_device_stops_within_a_block(monkeypatch):
+    import sounddevice
+
+    class FakeStream:
+        written, aborted = 0, False
+
+        def __init__(self, **options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def write(self, data):
+            FakeStream.written += len(data)
+
+        def abort(self):
+            FakeStream.aborted = True
+
+    monkeypatch.setattr(sounddevice, "OutputStream", FakeStream)
+    monkeypatch.setattr(sounddevice, "check_output_settings", lambda **options: None)
+    player = SoundDevicePlayer()
+
+    player.play(np.zeros(100_000), 24_000, lambda: FakeStream.written < 5000)
+
+    assert FakeStream.aborted
+    assert FakeStream.written < 5000 + player.BLOCK_FRAMES
 
 
 def test_speech_text_never_goes_to_the_log(caplog):

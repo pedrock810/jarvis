@@ -4,12 +4,15 @@ import argparse
 import logging
 import sys
 import threading
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 from actions import calculator, dates
 from ai.ollama_client import OllamaClient, OllamaError
 from core.assistant import Assistant
 from core.config import ConfigError, load_config
+from core.hands_free import HandsFree
 from core.log import setup_logging
 from core.tools import ToolRegistry
 from voice.listener import WakeListener
@@ -25,11 +28,6 @@ HELP = """\
 /voz     liga ou desliga a fala
 /sair    encerra o JARVIS
 Ctrl+C   interrompe uma resposta ou a fala"""
-
-
-ACKNOWLEDGEMENT = "Pois não, Senhor?"
-NOT_UNDERSTOOD = "Não entendi, Senhor. Pode repetir?"
-MAX_REPEATS = 2  # quantas vezes ele pede para repetir antes de voltar a esperar o nome
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -74,7 +72,11 @@ def main(arguments: list[str] | None = None) -> int:
         if speech_input := start_speech_input(config):
             if not wait_until_warm(warming):
                 return 1
-            hands_free(assistant, WakeListener(speech_input), config.log_file, speaker)
+
+            def respond(text: str, cancelled: Callable[[], bool]) -> None:
+                reply(assistant, text, config.log_file, speaker, cancelled)
+
+            HandsFree(assistant, WakeListener(speech_input), respond, speaker).run()
             if speaker:
                 speaker.close()
             log.info("JARVIS encerrado")
@@ -88,7 +90,7 @@ def main(arguments: list[str] | None = None) -> int:
             text = input("\nVocê: ").strip()
         except KeyboardInterrupt:
             if speaker and speaker.busy:
-                speaker.stop()  # o primeiro Ctrl+C só cala a voz
+                assistant.pause_reply(speaker.stop().start)  # o primeiro Ctrl+C só cala a voz
                 continue
             print()
             break
@@ -109,6 +111,8 @@ def main(arguments: list[str] | None = None) -> int:
             case "/falar":
                 # Preparada no primeiro uso. Se falhar, a mensagem já foi mostrada,
                 # e o próximo /falar tenta de novo (a internet pode ter voltado).
+                if speaker and speaker.busy:
+                    assistant.pause_reply(speaker.stop().start)  # para poder dizer "continue"
                 speech_input = speech_input or start_speech_input(config)
                 if speech_input and (heard := hear(speech_input, speaker)):
                     reply(assistant, heard, config.log_file, speaker if speaking else None)
@@ -147,71 +151,26 @@ def wait_until_warm(warming: threading.Thread) -> bool:
     return True
 
 
-def hands_free(assistant: Assistant, listener: WakeListener, log_file: Path, speaker: Speaker | None = None) -> None:
-    """Conversa só por voz, até um Ctrl+C durante a espera ou um erro no microfone."""
-    try:
-        with listener.microphone_open():
-            print('JARVIS pronto. Diga "JARVIS" e o seu pedido. Ctrl+C encerra.', flush=True)
-            while True:
-                if request := next_request(listener, speaker):
-                    print(f"\nVocê (voz): {request}")
-                    reply(assistant, request, log_file, speaker)
-                    finish_speaking(speaker)
-    except KeyboardInterrupt:
-        print()
-    except Exception:
-        log.exception("Erro inesperado ao ouvir")
-        print("Não consegui ouvir pelo microfone. Os detalhes ficaram no log.", file=sys.stderr)
-
-
-def next_request(listener: WakeListener, speaker: Speaker | None = None) -> str | None:
-    """Espera ser chamado e devolve o pedido. None se, depois do chamado, ele não veio.
-
-    Só com o nome, ou com uma fala confusa, o JARVIS pergunta e espera de novo. O que não foi
-    entendido não vai para o modelo nem para o histórico, onde atrapalharia o resto da conversa.
-    """
-    request = listener.wait_for_request()
-    repeats = 0
-    while request and not (request.text and request.clear):
-        if request.clear:
-            say(ACKNOWLEDGEMENT, speaker)
-        elif repeats < MAX_REPEATS:
-            say(NOT_UNDERSTOOD, speaker)
-            repeats += 1
-        else:
-            return None
-        request = listener.wait_for_follow_up()
-    return request.text if request else None
-
-
-def say(text: str, speaker: Speaker | None) -> None:
-    print(f"\nJARVIS: {text}", flush=True)
-    if speaker:
-        speaker.say(text)
-    finish_speaking(speaker)
-
-
-def finish_speaking(speaker: Speaker | None) -> None:
-    """Espera a fala terminar, para o microfone não ouvir o próprio JARVIS. Ctrl+C a interrompe."""
-    if speaker is None:
-        return
-    try:
-        # Em espera curta: no Windows, uma espera longa não deixa o Ctrl+C passar.
-        while not speaker.wait(timeout=0.2):
-            pass
-    except KeyboardInterrupt:
-        speaker.stop()
-
-
-def reply(assistant: Assistant, text: str, log_file: Path, speaker: Speaker | None = None) -> None:
+def reply(
+    assistant: Assistant,
+    text: str,
+    log_file: Path,
+    speaker: Speaker | None = None,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> None:
+    """Escreve e fala a resposta, parte por parte, até terminar ou ser interrompida."""
     if speaker:
         speaker.stop()  # uma nova pergunta substitui o que ainda estava sendo falado
     print("\nJARVIS: ", end="", flush=True)
     try:
-        for part in assistant.ask(text):
-            print(part, end="", flush=True)
-            if speaker:
-                speaker.feed(part)
+        with closing(assistant.ask(text)) as parts:
+            for part in parts:
+                if cancelled():
+                    print("\n(resposta interrompida)")
+                    return
+                print(part, end="", flush=True)
+                if speaker:
+                    speaker.feed(part)
         print()
         if speaker:
             speaker.flush()
@@ -219,6 +178,8 @@ def reply(assistant: Assistant, text: str, log_file: Path, speaker: Speaker | No
     except KeyboardInterrupt:
         log.info("Resposta interrompida pelo usuário")
         print("\n(resposta interrompida)")
+        if speaker:
+            assistant.pause_reply(speaker.stop().start)
     except OllamaError as error:
         print(f"\n{error}", file=sys.stderr)
     except Exception:
