@@ -11,6 +11,7 @@ from core.config import Config
 from core.dates import calendar_notes, spoken_date
 from core.messages import Message, Role, ToolCall, Turn
 from core.tools import ToolRegistry
+from memory.store import Conversation
 
 # Quantas vezes o modelo é chamado numa mesma pergunta. Na última, ele não recebe
 # ferramentas e precisa responder com o que já tem.
@@ -67,11 +68,19 @@ class _Asked:
 
 
 class Assistant:
-    def __init__(self, config: Config, client: OllamaClient, tools: ToolRegistry | None = None):
+    def __init__(
+        self,
+        config: Config,
+        client: OllamaClient,
+        tools: ToolRegistry | None = None,
+        conversation: Conversation | None = None,
+    ):
         self._config = config
         self._client = client
         self._tools = tools or ToolRegistry()
-        self._turns: list[Turn] = []
+        self._conversation = conversation  # onde as trocas são guardadas; None não guarda
+        self._turns: list[Turn] = list(conversation.turns) if conversation else []
+        self._last_turn_id: int | None = None
         self._last: _Asked | None = None
         self._paused: _Reply | None = None  # resposta interrompida, à espera de um "continue"
 
@@ -114,15 +123,15 @@ class Assistant:
         except (GeneratorExit, KeyboardInterrupt):
             said = reply.text[start:].strip()
             if said:
-                self._turns.append((question, Message(Role.ASSISTANT, said)))
+                self._record((question, Message(Role.ASSISTANT, said)))
             self._last = _Asked(question, reply, start, in_history=bool(said))
             self._pause(reply, len(reply.text) if reply.complete else _last_sentence_start(reply.text))
             raise
         if resuming:
-            self._turns.append((question, Message(Role.ASSISTANT, reply.text[start:].strip())))
+            self._record((question, Message(Role.ASSISTANT, reply.text[start:].strip())))
             self._paused = None
         else:
-            self._turns.append((question, *reply.written))
+            self._record((question, *reply.written))
         self._last = _Asked(question, reply, start, in_history=True)
 
     def pause_reply(self, resume_at: int, heard: int | None = None) -> None:
@@ -137,9 +146,9 @@ class Assistant:
         self._last = None
         said = last.reply.text[last.start :]
         if heard is not None and last.in_history and heard < len(said.rstrip()):
-            self._turns.pop()
+            self._forget_last()
             if kept := said[:heard].strip():
-                self._turns.append((last.question, Message(Role.ASSISTANT, kept)))
+                self._record((last.question, Message(Role.ASSISTANT, kept)))
         self._pause(last.reply, last.start + resume_at)
 
     def _pause(self, reply: "_Reply", resume_at: int) -> None:
@@ -183,8 +192,23 @@ class Assistant:
                 return
 
     def reset(self) -> None:
+        """Esquece a conversa atual, também no disco."""
         self._turns.clear()
         self._last = self._paused = None
+        self._last_turn_id = None
+        if self._conversation:
+            self._conversation.delete()
+
+    def _record(self, turn: Turn) -> None:
+        self._turns.append(turn)
+        if self._conversation:
+            self._last_turn_id = self._conversation.add(turn)
+
+    def _forget_last(self) -> None:
+        self._turns.pop()
+        if self._conversation and self._last_turn_id is not None:
+            self._conversation.remove(self._last_turn_id)
+        self._last_turn_id = None
 
     def _build_messages(self, question: Message) -> list[Message]:
         now = datetime.now()

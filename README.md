@@ -29,11 +29,20 @@ To talk without the keyboard, add `--voz` (see [Hands-free mode](#hands-free-mod
 | Command | What it does |
 |---|---|
 | `/ajuda` | Shows the commands |
-| `/limpar` | Forgets the current conversation |
+| `/limpar` | Forgets the current conversation, on disk too |
+| `/apagar-tudo` | Deletes everything saved, after you confirm |
 | `/falar` | Asks a question by voice, through the microphone |
 | `/voz` | Turns speech on or off |
 | `/sair` | Quits JARVIS |
 | `Ctrl+C` | Stops a reply, or stops JARVIS speaking |
+
+## Memory
+
+Conversations are saved in `data/jarvis.db`, a SQLite file on this computer. When you open JARVIS again within 2 hours of the last exchange, he carries on the same conversation; after that he starts a new one, and the old one stays saved. To change the 2 hours, set `JARVIS_RESUME_HOURS` (`0` always starts a new one).
+
+- `/limpar` deletes the current conversation from the file, and `/apagar-tudo` deletes everything. Deleted text is overwritten in the file, not just marked as free space.
+- The file is not encrypted: anyone who can use your Windows account can read it.
+- Nothing from the conversations goes to the log or leaves the computer.
 
 ## Configuration
 
@@ -98,7 +107,8 @@ The same tests run on GitHub for every pull request. A pull request can only be 
 | `voice/` | Speech and listening: voice engine, playback, microphone, speech recognition and model downloads |
 | `data/` | Local data, kept out of Git |
 | `tests/` | Automated tests (pytest) |
-| `memory/`, `security/`, `interface/` | Reserved for upcoming phases |
+| `memory/` | Saved conversations (SQLite) |
+| `security/`, `interface/` | Reserved for upcoming phases |
 
 ## Roadmap
 

@@ -78,6 +78,8 @@ class Config:
     stt_model: str = "small"
     vad_threshold: float = 0.5
     models_dir: Path = BASE_DIR / "data" / "models"
+    memory_file: Path = BASE_DIR / "data" / "jarvis.db"
+    resume_hours: float = 2.0  # continua a última conversa se ela parou há menos que isto; 0 nunca
     system_prompt: str = SYSTEM_PROMPT
 
     @property
@@ -103,6 +105,7 @@ def load_config() -> Config:
         microphone=_read("JARVIS_MICROPHONE", str, Config.microphone),
         stt_model=_read("JARVIS_STT_MODEL", str, Config.stt_model),
         vad_threshold=_read("JARVIS_VAD_THRESHOLD", _parse_vad_threshold, Config.vad_threshold),
+        resume_hours=_read("JARVIS_RESUME_HOURS", _parse_hours, Config.resume_hours),
     )
 
 
@@ -134,6 +137,13 @@ def _parse_log_level(value: str) -> str:
     if value.upper() not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
         raise ValueError(value)
     return value.upper()
+
+
+def _parse_hours(value: str) -> float:
+    hours = float(value)
+    if not 0 <= hours <= 24 * 365:
+        raise ValueError(value)
+    return hours
 
 
 def _parse_speed(value: str) -> float:
