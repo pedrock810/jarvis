@@ -3,8 +3,10 @@
 import argparse
 import logging
 import sys
+import sqlite3
 import threading
 from collections.abc import Callable
+from datetime import timedelta
 from contextlib import closing
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from core.config import ConfigError, load_config
 from core.hands_free import HandsFree
 from core.log import setup_logging
 from core.tools import ToolRegistry
+from memory.store import Conversation, MemoryStore
 from voice.listener import WakeListener
 from voice.stt import SpeechInput, start_speech_input
 from voice.tts import Speaker, start_speaker
@@ -22,12 +25,13 @@ from voice.tts import Speaker, start_speaker
 log = logging.getLogger(__name__)
 
 HELP = """\
-/ajuda   mostra esta ajuda
-/limpar  esquece a conversa atual
-/falar   faz uma pergunta por voz, pelo microfone
-/voz     liga ou desliga a fala
-/sair    encerra o JARVIS
-Ctrl+C   interrompe uma resposta ou a fala"""
+/ajuda        mostra esta ajuda
+/limpar       esquece a conversa atual, também no disco
+/apagar-tudo  apaga tudo o que foi guardado, depois de confirmar
+/falar        faz uma pergunta por voz, pelo microfone
+/voz          liga ou desliga a fala
+/sair         encerra o JARVIS
+Ctrl+C        interrompe uma resposta ou a fala"""
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -60,7 +64,8 @@ def main(arguments: list[str] | None = None) -> int:
         print(_unexpected_error_message(config.log_file), file=sys.stderr)
         return 1
 
-    assistant = Assistant(config, client, ToolRegistry([calculator.TOOL, *dates.TOOLS]))
+    store, conversation = open_memory(config)
+    assistant = Assistant(config, client, ToolRegistry([calculator.TOOL, *dates.TOOLS]), conversation)
     # Aquece o modelo enquanto a voz carrega e o usuário digita a primeira pergunta.
     warming = threading.Thread(target=warm_up, args=(assistant,), name="aquecimento", daemon=True)
     warming.start()
@@ -72,6 +77,7 @@ def main(arguments: list[str] | None = None) -> int:
         if speech_input := start_speech_input(config):
             if not wait_until_warm(warming):
                 return 1
+            announce_resumed(conversation, hint=False)
 
             def respond(text: str, cancelled: Callable[[], bool]) -> None:
                 reply(assistant, text, config.log_file, speaker, cancelled)
@@ -84,6 +90,7 @@ def main(arguments: list[str] | None = None) -> int:
         print("Sem a escuta, sigo no modo de texto.")
 
     print(f"JARVIS pronto ({config.model}). Digite /ajuda para ver os comandos.")
+    announce_resumed(conversation)
 
     while True:
         try:
@@ -123,6 +130,11 @@ def main(arguments: list[str] | None = None) -> int:
                     speaking = not speaking
                     speaker.stop()
                     print("Voz ligada." if speaking else "Voz desligada.")
+            case "/apagar-tudo":
+                if store is None:
+                    print("A memória não está disponível. O motivo está no log.")
+                else:
+                    wipe_memory(store, assistant)
             case "/limpar":
                 assistant.reset()
                 log.info("Conversa esquecida a pedido do usuário")
@@ -136,6 +148,49 @@ def main(arguments: list[str] | None = None) -> int:
         speaker.close()
     log.info("JARVIS encerrado")
     return 0
+
+
+def open_memory(config) -> tuple[MemoryStore | None, Conversation | None]:
+    """Abre o banco e a conversa a continuar. Se falhar, o JARVIS segue sem guardar nada."""
+
+    def warn() -> None:
+        print("\nNão consegui salvar a conversa no disco. Sigo sem salvar; os detalhes estão no log.", file=sys.stderr)
+
+    try:
+        store = MemoryStore(config.memory_file)
+        conversation = store.latest_conversation(timedelta(hours=config.resume_hours), on_error=warn)
+    except (sqlite3.Error, OSError):
+        log.exception("Não foi possível abrir a memória")
+        print("Não consegui abrir a memória em data/. Sigo sem guardar as conversas; os detalhes estão no log.")
+        return None, None
+    if conversation.turns:
+        log.info("Conversa retomada: trocas=%d", len(conversation.turns))
+    return store, conversation
+
+
+def announce_resumed(conversation: Conversation | None, hint: bool = True) -> None:
+    if conversation and conversation.turns:
+        tip = " Para começar outra: /limpar." if hint else ""
+        print(f"Continuando a conversa das {conversation.updated_at:%H:%M}.{tip}", flush=True)
+
+
+def wipe_memory(store: MemoryStore, assistant: Assistant, ask: Callable[[str], str] = input) -> None:
+    try:
+        answer = ask("Apagar todas as conversas guardadas? Não há como desfazer. Digite sim para confirmar: ")
+    except (KeyboardInterrupt, EOFError):
+        answer = ""
+    if answer.strip().lower() != "sim":
+        print("Nada foi apagado.")
+        return
+    try:
+        store.wipe()
+    except sqlite3.Error:
+        log.exception("Não foi possível apagar a memória")
+        print("Não consegui apagar a memória. Os detalhes estão no log.", file=sys.stderr)
+        return
+    assistant.reset()
+    log.info("Memória apagada a pedido do usuário")
+    print("Tudo apagado.")
 
 
 def wait_until_warm(warming: threading.Thread) -> bool:
