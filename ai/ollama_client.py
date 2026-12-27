@@ -1,5 +1,6 @@
 """Comunicação com o modelo de linguagem local, através do Ollama."""
 
+import json
 import logging
 import time
 from collections.abc import Iterator, Sequence
@@ -130,6 +131,28 @@ class OllamaClient:
                     if chunk.done_reason == "length":
                         log.warning("Resposta cortada no limite de %d tokens", max_tokens)
                         yield TRUNCATED_NOTICE
+
+    def decide(self, messages: Sequence[Message], schema: dict[str, Any], max_tokens: int = 200) -> Any:
+        """Pede ao modelo uma decisão curta em JSON, no formato `schema`, sem pensar e sem variar.
+
+        Devolve None se o modelo não devolver um JSON válido.
+        """
+        started = time.monotonic()
+        with self._friendly_errors("decisão"):
+            response = self._client.chat(
+                model=self._config.model,
+                messages=[message.to_ollama() for message in messages],
+                format=schema,
+                stream=False,
+                think=False,
+                options={"num_ctx": self._config.context_tokens, "num_predict": max_tokens, "temperature": 0},
+            )
+        log.info("Decisão do modelo em %.2f s", time.monotonic() - started)
+        try:
+            return json.loads(response.message.content)
+        except ValueError:
+            log.warning("O modelo não devolveu um JSON válido")
+            return None
 
     @contextmanager
     def _friendly_errors(self, operation: str):

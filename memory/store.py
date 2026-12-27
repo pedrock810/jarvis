@@ -1,4 +1,4 @@
-"""Memória em disco: as conversas, num banco SQLite em data/.
+"""Memória em disco: as conversas e o que o JARVIS sabe sobre o usuário, num banco SQLite em data/.
 
 O banco fica só no computador do usuário, sem criptografia: quem usar a mesma conta do
 Windows consegue lê-lo. O que é apagado é sobrescrito no arquivo (secure_delete), e não
@@ -8,9 +8,11 @@ só marcado como espaço livre.
 import json
 import logging
 import sqlite3
+import re
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -18,8 +20,19 @@ from core.messages import Message, ToolCall, Turn
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
-_SCHEMA = """
+MAX_MEMORY_CHARS = 300
+
+# Palavras que aparecem em quase toda frase e não dizem do que a pergunta trata.
+_COMMON_WORDS = frozenset(
+    "que não nao meu minha meus minhas seu sua seus suas para com uma uns umas por pelo pela "
+    "dos das nos nas num numa como mais mas foi ser ter tem está esta isso isto esse essa você "
+    "voce senhor jarvis qual quais quando onde quem sobre ele ela eles elas lhe aqui agora hoje "
+    "pode posso sabe sei favor".split()
+)
+
+# Cada versão do banco, na ordem. Um banco antigo recebe só as que faltam.
+_MIGRATIONS = (
+    """
 CREATE TABLE conversations (
     id INTEGER PRIMARY KEY,
     started_at TEXT NOT NULL,
@@ -40,7 +53,24 @@ CREATE TABLE messages (
     tool_name TEXT
 );
 CREATE INDEX messages_by_turn ON messages(turn_id);
-"""
+""",
+    # Fatos e preferências, com busca de texto que ignora acentos. O secure-delete do FTS5
+    # sobrescreve também o índice de busca quando uma memória é apagada.
+    """
+CREATE VIRTUAL TABLE memories USING fts5(
+    text, created_at UNINDEXED, updated_at UNINDEXED, tokenize = 'unicode61 remove_diacritics 2'
+);
+INSERT INTO memories (memories, rank) VALUES ('secure-delete', 1);
+""",
+)
+SCHEMA_VERSION = len(_MIGRATIONS)
+
+
+@dataclass(frozen=True)
+class Memory:
+    id: int
+    text: str
+    created_at: datetime
 
 
 class MemoryStore:
@@ -55,9 +85,10 @@ class MemoryStore:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
                 raise sqlite3.DatabaseError(f"banco de uma versão mais nova do JARVIS ({version})")
-            if version == 0:
-                db.executescript(_SCHEMA)
-                db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            for number, script in enumerate(_MIGRATIONS[version:], start=version + 1):
+                for statement in filter(str.strip, script.split(";\n")):
+                    db.execute(statement)
+                db.execute(f"PRAGMA user_version = {number}")
 
     def latest_conversation(self, within: timedelta, on_error: Callable[[], None] = lambda: None) -> "Conversation":
         """A última conversa, se ela teve alguma troca há menos de `within`; se não, uma nova."""
@@ -68,10 +99,59 @@ class MemoryStore:
             turns = _load_turns(db, row[0])
         return Conversation(self, row[0], turns, datetime.fromisoformat(row[1]), on_error)
 
+    # --- fatos e preferências
+
+    def remember(self, text: str, replaces: int | None = None) -> int:
+        """Guarda uma memória, ou reescreve a de número `replaces`. Devolve o número dela."""
+        text = _clean(text)
+        now = _now().isoformat()
+        with self._connect() as db:
+            if replaces is not None:
+                if not _exists(db, replaces):
+                    raise KeyError(replaces)
+                db.execute("UPDATE memories SET text = ?, updated_at = ? WHERE rowid = ?", (text, now, replaces))
+                return replaces
+            same = db.execute("SELECT rowid FROM memories WHERE text = ?", (text,)).fetchone()
+            if same:
+                return same[0]
+            return db.execute("INSERT INTO memories (text, created_at, updated_at) VALUES (?, ?, ?)", (text, now, now)).lastrowid
+
+    def forget(self, memory_id: int) -> bool:
+        with self._connect() as db:
+            return db.execute("DELETE FROM memories WHERE rowid = ?", (memory_id,)).rowcount > 0
+
+    def memories(self) -> list[Memory]:
+        with self._connect() as db:
+            return [_memory(row) for row in db.execute("SELECT rowid, text, created_at FROM memories ORDER BY rowid")]
+
+    def relevant_memories(self, question: str, max_chars: int) -> list[Memory]:
+        """As memórias que cabem em `max_chars`: todas, se couberem. Se não, primeiro as que têm
+        palavras da pergunta (até metade do espaço), depois as mais recentes. Saem na ordem em
+        que foram guardadas."""
+        everything = self.memories()
+        if sum(len(m.text) for m in everything) <= max_chars:
+            return everything
+        words = {w for w in re.findall(r"\w{3,}", question.lower())} - _COMMON_WORDS
+        related: list[int] = []
+        if words:
+            query = " OR ".join(f'"{word}"' for word in words)
+            with self._connect() as db:
+                related = [row[0] for row in db.execute("SELECT rowid FROM memories WHERE memories MATCH ? ORDER BY rank", (query,))]
+        by_id = {m.id: m for m in everything}
+        chosen, used = [], 0
+        for limit, candidates in ((max_chars // 2, related), (max_chars, sorted(by_id, reverse=True))):
+            for memory_id in candidates:
+                memory = by_id.get(memory_id)
+                if memory and used + len(memory.text) <= limit:
+                    chosen.append(by_id.pop(memory_id))
+                    used += len(memory.text)
+        return sorted(chosen, key=lambda m: m.id)
+
     def wipe(self) -> None:
         """Apaga tudo o que foi guardado e compacta o arquivo."""
         with self._connect() as db:
             db.execute("DELETE FROM conversations")
+            db.execute("DELETE FROM memories")
         with self._lock, closing(sqlite3.connect(self.path)) as db:
             db.execute("VACUUM")
 
@@ -148,6 +228,21 @@ class Conversation:
             self.broken = True
             self._on_error()
             return None
+
+
+def _clean(text: str) -> str:
+    text = " ".join(str(text).split())
+    if not text:
+        raise ValueError("memória vazia")
+    return text[:MAX_MEMORY_CHARS]
+
+
+def _exists(db: sqlite3.Connection, memory_id: int) -> bool:
+    return db.execute("SELECT 1 FROM memories WHERE rowid = ?", (memory_id,)).fetchone() is not None
+
+
+def _memory(row: tuple) -> Memory:
+    return Memory(row[0], row[1], datetime.fromisoformat(row[2]))
 
 
 def _now() -> datetime:

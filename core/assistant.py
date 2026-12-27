@@ -1,7 +1,9 @@
 """O assistente: personalidade, contexto da conversa e uso de ferramentas."""
 
 import json
+import logging
 import re
+import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -11,7 +13,10 @@ from core.config import Config
 from core.dates import calendar_notes, spoken_date
 from core.messages import Message, Role, ToolCall, Turn
 from core.tools import ToolRegistry
-from memory.store import Conversation
+from memory.keeper import MemoryChanges, MemoryKeeper
+from memory.store import Conversation, MemoryStore
+
+log = logging.getLogger(__name__)
 
 # Quantas vezes o modelo é chamado numa mesma pergunta. Na última, ele não recebe
 # ferramentas e precisa responder com o que já tem.
@@ -19,6 +24,9 @@ MAX_MODEL_ROUNDS = 3
 # Quantas perguntas seguidas podem vir antes do "continue" sem que a resposta interrompida se perca.
 MAX_SKIPPED = 1
 MIN_REPLY_TOKENS = 256  # para terminar uma resposta interrompida quando já estava perto do limite
+MEMORY_CHARS = 1800  # cerca de 600 tokens de memórias no prompt
+
+MEMORY_INTRO = "O que você sabe sobre o Senhor, de conversas anteriores. Use quando ajudar a responder."
 
 # Cumprimento no começo da mensagem, com ou sem "JARVIS" antes: "Boa noite", "JARVIS, oi!".
 _GREETING = re.compile(
@@ -74,11 +82,15 @@ class Assistant:
         client: OllamaClient,
         tools: ToolRegistry | None = None,
         conversation: Conversation | None = None,
+        memories: MemoryStore | None = None,
+        keeper: MemoryKeeper | None = None,
     ):
         self._config = config
         self._client = client
         self._tools = tools or ToolRegistry()
         self._conversation = conversation  # onde as trocas são guardadas; None não guarda
+        self._memories = memories  # fatos e preferências do usuário; None não usa memória
+        self._keeper = keeper  # decide o que guardar ou apagar a cada mensagem; None não muda nada
         self._turns: list[Turn] = list(conversation.turns) if conversation else []
         self._last_turn_id: int | None = None
         self._last: _Asked | None = None
@@ -112,7 +124,8 @@ class Assistant:
                 self._paused.skipped += 1
                 if self._paused.skipped > MAX_SKIPPED:
                     self._paused = None
-            reply = _Reply(self._build_messages(question))
+            changes = self._keeper.update(text) if self._keeper else MemoryChanges()
+            reply = _Reply(self._build_messages(question, changes))
         start = reply.resume_at
         self._last = None
         try:
@@ -199,6 +212,17 @@ class Assistant:
         if self._conversation:
             self._conversation.delete()
 
+    def _memory_block(self, question: str, changes: MemoryChanges) -> str:
+        """As memórias que entram no prompt, e o que acabou de mudar nelas. Vazio sem memória."""
+        if self._memories is None:
+            return ""
+        try:
+            memories = self._memories.relevant_memories(question, MEMORY_CHARS)
+        except sqlite3.Error:
+            log.exception("Não foi possível ler as memórias")
+            return ""
+        return f"{_memory_lines(memories)}\n{_changes_line(changes)}\n\n"
+
     def _record(self, turn: Turn) -> None:
         self._turns.append(turn)
         if self._conversation:
@@ -210,12 +234,13 @@ class Assistant:
             self._conversation.remove(self._last_turn_id)
         self._last_turn_id = None
 
-    def _build_messages(self, question: Message) -> list[Message]:
+    def _build_messages(self, question: Message, changes: MemoryChanges = MemoryChanges()) -> list[Message]:
         now = datetime.now()
         system = Message(
             Role.SYSTEM,
             f"{self._config.system_prompt}\n\n"
-            f"{calendar_notes(now.date())}\n"
+            + self._memory_block(question.content, changes)
+            + f"{calendar_notes(now.date())}\n"
             f"Data e hora atuais, pelo relógio do computador: {spoken_date(now)}, {now:%H:%M}. "
             f"Amanhã: {spoken_date(now + timedelta(days=1))}. Ontem: {spoken_date(now - timedelta(days=1))}."
             # Só quando o usuário cumprimenta: sempre presente, a linha puxava um "Boa noite"
@@ -236,6 +261,20 @@ class Assistant:
             used -= sum(map(_estimate_tokens, self._turns.pop(0)))
         history = self.history
         return [system, *history, clock, question] if history else [system, question]
+
+
+def _memory_lines(memories) -> str:
+    if not memories:
+        return "Você ainda não sabe nada sobre o Senhor de conversas anteriores."
+    return MEMORY_INTRO + "\n" + "\n".join(f"- {m.text}" for m in memories)
+
+
+def _changes_line(changes: MemoryChanges) -> str:
+    """Para ele confirmar o que foi feito, e nunca dizer que anotou algo que não foi anotado."""
+    if not changes:
+        return "Nada foi guardado nem apagado da memória agora."
+    done = [f'guardado "{text}"' for text in changes.saved] + [f'apagado "{text}"' for text in changes.forgotten]
+    return f"Memória atualizada agora: {'; '.join(done)}. Confirme isso ao Senhor numa frase curta."
 
 
 def is_continue_order(text: str) -> bool:
