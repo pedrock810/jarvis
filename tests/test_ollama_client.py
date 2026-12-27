@@ -181,3 +181,25 @@ def test_failed_warm_up_is_only_logged(caplog):
 
     assert client.warm_up(QUESTION) is False
     assert "Sem conexão com o Ollama na preparação" in caplog.text
+
+
+def test_decide_asks_for_json_without_thinking_or_variation_and_reads_it():
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json=chunk('{"lembrar": [], "esquecer": [2]}', done=True))
+
+    schema = {"type": "object"}
+    assert client_for(handler).decide(QUESTION, schema) == {"lembrar": [], "esquecer": [2]}
+    assert sent["format"] == schema and sent["stream"] is False and sent["think"] is False
+    assert sent["options"]["temperature"] == 0 and sent["options"]["num_predict"] == 200
+
+
+def test_decide_returns_none_for_text_that_is_not_json(caplog):
+    def handler(request):
+        return httpx.Response(200, json=chunk("Claro, Senhor!", done=True))
+
+    assert client_for(handler).decide(QUESTION, {"type": "object"}) is None
+    assert "Claro" not in caplog.text
+

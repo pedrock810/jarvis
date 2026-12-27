@@ -30,7 +30,10 @@ To talk without the keyboard, add `--voz` (see [Hands-free mode](#hands-free-mod
 |---|---|
 | `/ajuda` | Shows the commands |
 | `/limpar` | Forgets the current conversation, on disk too |
-| `/apagar-tudo` | Deletes everything saved, after you confirm |
+| `/memoria` | Lists what JARVIS remembers about you, numbered |
+| `/esquecer N` | Deletes memory N |
+| `/corrigir N <texto>` | Rewrites memory N |
+| `/apagar-tudo` | Deletes all conversations and memories, after you confirm |
 | `/falar` | Asks a question by voice, through the microphone |
 | `/voz` | Turns speech on or off |
 | `/sair` | Quits JARVIS |
@@ -38,9 +41,13 @@ To talk without the keyboard, add `--voz` (see [Hands-free mode](#hands-free-mod
 
 ## Memory
 
+JARVIS remembers lasting facts and preferences about you: what you ask him to remember ("JARVIS, lembre que o meu carro é um Golf") and what you tell him about yourself ("prefiro respostas curtas"). He says when he notes something down. To make him forget, ask ("esqueça que eu moro em Lisboa") or use `/esquecer`; "o que você sabe sobre mim?" or `/memoria` shows what he knows.
+
+Before each reply, a short separate call to the model decides what to save or delete; it adds about 0.4 s before the first word. The memories go into every question's prompt. When there are too many to fit (about 600 tokens), he picks the ones that share words with the question, then the most recent.
+
 Conversations are saved in `data/jarvis.db`, a SQLite file on this computer. When you open JARVIS again within 2 hours of the last exchange, he carries on the same conversation; after that he starts a new one, and the old one stays saved. To change the 2 hours, set `JARVIS_RESUME_HOURS` (`0` always starts a new one).
 
-- `/limpar` deletes the current conversation from the file, and `/apagar-tudo` deletes everything. Deleted text is overwritten in the file, not just marked as free space.
+- `/limpar` deletes the current conversation from the file but keeps the memories; `/apagar-tudo` deletes both. Deleted text is overwritten in the file, not just marked as free space.
 - The file is not encrypted: anyone who can use your Windows account can read it.
 - Nothing from the conversations goes to the log or leaves the computer.
 
@@ -102,12 +109,12 @@ The same tests run on GitHub for every pull request. A pull request can only be 
 | Folder | Contents |
 |---|---|
 | `core/` | Entry point, assistant, messages, tool registry and configuration |
-| `actions/` | Tools JARVIS can use: the calculator and the calendar tools |
+| `actions/` | Tools JARVIS can use: the calculator, the calendar tools and his memory |
 | `ai/` | Communication with Ollama |
 | `voice/` | Speech and listening: voice engine, playback, microphone, speech recognition and model downloads |
 | `data/` | Local data, kept out of Git |
 | `tests/` | Automated tests (pytest) |
-| `memory/` | Saved conversations (SQLite) |
+| `memory/` | Saved conversations and memories (SQLite) |
 | `security/`, `interface/` | Reserved for upcoming phases |
 
 ## Roadmap

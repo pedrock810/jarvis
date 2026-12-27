@@ -17,6 +17,7 @@ from core.config import ConfigError, load_config
 from core.hands_free import HandsFree
 from core.log import setup_logging
 from core.tools import ToolRegistry
+from memory.keeper import MemoryKeeper
 from memory.store import Conversation, MemoryStore
 from voice.listener import WakeListener
 from voice.stt import SpeechInput, start_speech_input
@@ -27,7 +28,10 @@ log = logging.getLogger(__name__)
 HELP = """\
 /ajuda        mostra esta ajuda
 /limpar       esquece a conversa atual, também no disco
-/apagar-tudo  apaga tudo o que foi guardado, depois de confirmar
+/memoria      mostra o que ele sabe sobre o senhor
+/esquecer N   apaga a memória N
+/corrigir N   reescreve a memória N: /corrigir 3 O Senhor mora no Porto.
+/apagar-tudo  apaga tudo o que foi guardado, conversas e memórias, depois de confirmar
 /falar        faz uma pergunta por voz, pelo microfone
 /voz          liga ou desliga a fala
 /sair         encerra o JARVIS
@@ -65,7 +69,7 @@ def main(arguments: list[str] | None = None) -> int:
         return 1
 
     store, conversation = open_memory(config)
-    assistant = Assistant(config, client, ToolRegistry([calculator.TOOL, *dates.TOOLS]), conversation)
+    assistant = build_assistant(config, client, store, conversation)
     # Aquece o modelo enquanto a voz carrega e o usuário digita a primeira pergunta.
     warming = threading.Thread(target=warm_up, args=(assistant,), name="aquecimento", daemon=True)
     warming.start()
@@ -130,6 +134,11 @@ def main(arguments: list[str] | None = None) -> int:
                     speaking = not speaking
                     speaker.stop()
                     print("Voz ligada." if speaking else "Voz desligada.")
+            case command if command.split(maxsplit=1)[0] in MEMORY_COMMANDS:
+                if store is None:
+                    print("A memória não está disponível. O motivo está no log.")
+                else:
+                    manage_memories(store, text)
             case "/apagar-tudo":
                 if store is None:
                     print("A memória não está disponível. O motivo está no log.")
@@ -148,6 +157,46 @@ def main(arguments: list[str] | None = None) -> int:
         speaker.close()
     log.info("JARVIS encerrado")
     return 0
+
+
+MEMORY_COMMANDS = ("/memoria", "/memória", "/esquecer", "/corrigir")
+
+
+def build_assistant(config, client, store: MemoryStore | None, conversation: Conversation | None) -> Assistant:
+    tools = ToolRegistry([calculator.TOOL, *dates.TOOLS])
+    keeper = MemoryKeeper(client, store) if store else None
+    return Assistant(config, client, tools, conversation, store, keeper)
+
+
+def manage_memories(store: MemoryStore, text: str) -> None:
+    """/memoria lista, /esquecer N apaga e /corrigir N <texto> reescreve uma memória."""
+    command, _, rest = text.partition(" ")
+    command = command.lower()
+    try:
+        if command in ("/memoria", "/memória"):
+            memories = store.memories()
+            print("\n".join(f"{m.id}. {m.text}" for m in memories) if memories else "Ainda não guardei nada sobre o senhor.")
+            return
+        number, _, new_text = rest.strip().partition(" ")
+        if not number.isdigit() or (command == "/corrigir") != bool(new_text.strip()):
+            print("Uso: /esquecer N ou /corrigir N <texto>. Os números aparecem em /memoria.")
+            return
+        if command == "/esquecer":
+            done = store.forget(int(number))
+        else:
+            try:
+                store.remember(new_text, replaces=int(number))
+                done = True
+            except KeyError:
+                done = False
+        if not done:
+            print(f"Não existe a memória {number}.")
+            return
+        log.info("Memória %s pelo usuário", "apagada" if command == "/esquecer" else "corrigida")
+        print("Memória apagada." if command == "/esquecer" else "Memória corrigida.")
+    except sqlite3.Error:
+        log.exception("Não foi possível mexer nas memórias")
+        print("Não consegui acessar as memórias. Os detalhes estão no log.", file=sys.stderr)
 
 
 def open_memory(config) -> tuple[MemoryStore | None, Conversation | None]:
@@ -176,7 +225,7 @@ def announce_resumed(conversation: Conversation | None, hint: bool = True) -> No
 
 def wipe_memory(store: MemoryStore, assistant: Assistant, ask: Callable[[str], str] = input) -> None:
     try:
-        answer = ask("Apagar todas as conversas guardadas? Não há como desfazer. Digite sim para confirmar: ")
+        answer = ask("Apagar todas as conversas e memórias guardadas? Não há como desfazer. Digite sim para confirmar: ")
     except (KeyboardInterrupt, EOFError):
         answer = ""
     if answer.strip().lower() != "sim":
